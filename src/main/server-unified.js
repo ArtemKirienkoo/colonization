@@ -75,6 +75,36 @@ app.use('/assets', express.static(path.join(__dirname, '..', '..', 'assets')));
 
 // Store active rooms
 const rooms = new Map();
+const accountSessions = new Map(); // SHA-256 session token -> account id
+const REJOIN_TOKEN_BYTES = 32;
+
+function createRejoinToken() {
+    return crypto.randomBytes(REJOIN_TOKEN_BYTES).toString('hex');
+}
+
+function resolveRejoinToken(room, token) {
+    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token) || !(room.rejoinTokens instanceof Map)) return null;
+    const supplied = Buffer.from(token, 'hex');
+    for (const [playerId, storedToken] of room.rejoinTokens) {
+        if (typeof storedToken !== 'string' || storedToken.length !== token.length) continue;
+        if (crypto.timingSafeEqual(supplied, Buffer.from(storedToken, 'hex'))) return playerId;
+    }
+    return null;
+}
+
+function issueRejoinToken(room, playerId, socket) {
+    const token = createRejoinToken();
+    if (!(room.rejoinTokens instanceof Map)) room.rejoinTokens = new Map();
+    room.rejoinTokens.set(playerId, token);
+    socket.emit('rejoin-credential', { roomCode: room.code, token });
+}
+
+function normalizeDisplayName(value, fallback, maxLength) {
+    const name = typeof value === 'string'
+        ? value.replace(/[<>\u0000-\u001f\u007f]/g, '').trim().slice(0, maxLength)
+        : '';
+    return name || fallback;
+}
 
 // ===== MATCHMAKING QUEUE =====
 // Queue of players waiting for a quick match (1v1)
@@ -128,6 +158,8 @@ function findActiveRoomForPlayer(socketId, playerName, allowNameLookup) {
 
 // Create a game for two matched players
 function createMatchmakingGame(player1, player2) {
+    player1.playerName = normalizeDisplayName(player1.playerName, 'Гравець', 32);
+    player2.playerName = normalizeDisplayName(player2.playerName, 'Гравець', 32);
     const roomCode = generateRoomCode();
 
     const room = {
@@ -151,7 +183,9 @@ function createMatchmakingGame(player1, player2) {
                 avatar: player2.avatar
             }
         ],
-        gameState: null,
+        gameState: generateServerMap(),
+        gameStarted: false,
+        rejoinTokens: new Map(),
         createdAt: Date.now(),
         status: 'in-game', // Immediately in-game
         gamePhase: 'dice-roll',
@@ -161,7 +195,9 @@ function createMatchmakingGame(player1, player2) {
         initialBuildRoundComplete: false,
         turnOrder: [],
         currentTurnIndex: 0,
-        turnState: { diceRolled: false, actionsLocked: true },
+        turnState: { diceRolled: false, actionsLocked: true, robberMovePending: false, roadsCardUsed: false },
+        freeRoads: new Map(),
+        turnNumber: 0,
         buildings: new Map(),
         topology: null,
         robber: { hexKey: null, placedBy: null },
@@ -179,6 +215,9 @@ function createMatchmakingGame(player1, player2) {
         matchmakingReady: new Set(), // Track which players are ready
         matchmakingHandshakeDone: false // Стає true після того, як обидва гравці успішно підключились (rejoin)
     };
+    room.topology = createServerTopology(room.gameState);
+    room.rejoinTokens.set(player1.socketId, createRejoinToken());
+    room.rejoinTokens.set(player2.socketId, createRejoinToken());
 
     rooms.set(roomCode, room);
 
@@ -223,6 +262,7 @@ function createMatchmakingGame(player1, player2) {
         socket1.emit('matchmaking-found', {
             ...matchData,
             yourColor: 'red',
+            rejoinToken: room.rejoinTokens.get(player1.socketId),
             opponent: { name: player2.playerName, color: 'blue', avatar: player2.avatar }
         });
     }
@@ -230,6 +270,7 @@ function createMatchmakingGame(player1, player2) {
         socket2.emit('matchmaking-found', {
             ...matchData,
             yourColor: 'blue',
+            rejoinToken: room.rejoinTokens.get(player2.socketId),
             opponent: { name: player1.playerName, color: 'red', avatar: player1.avatar }
         });
     }
@@ -304,7 +345,6 @@ function scheduleDisconnectTimeout(room, player, socketId) {
             closeRoomAutomatically(room.code, 'Кімнату закрито: гравці покинули гру');
             return;
         }
-
         // Знаходимо гравців, які залишились у кімнаті (не відключені і не той, хто вийшов)
         const activePlayers = current.players.filter(p => p.id !== socketId && !p.disconnected);
 
@@ -348,6 +388,7 @@ function scheduleDisconnectTimeout(room, player, socketId) {
 function remapPlayerIdEverywhere(room, oldPlayerId, newPlayerId) {
     if (!oldPlayerId || oldPlayerId === newPlayerId) return;
 
+    if (room.host === oldPlayerId) room.host = newPlayerId;
     const playerIndex = room.players.findIndex(p => p.id === oldPlayerId);
     if (playerIndex !== -1) {
         room.players[playerIndex].id = newPlayerId;
@@ -406,6 +447,9 @@ function remapPlayerIdEverywhere(room, oldPlayerId, newPlayerId) {
         const vp = room.playerVP.get(oldPlayerId);
         room.playerVP.delete(oldPlayerId);
         room.playerVP.set(newPlayerId, vp);
+    }
+    if (room.rejoinTokens instanceof Map && room.rejoinTokens.has(oldPlayerId)) {
+        room.rejoinTokens.delete(oldPlayerId);
     }
 
     // Розбійник: placedBy бере участь у виробництві — ресурси пограбованого
@@ -539,6 +583,15 @@ async function initAccountsStorage() {
         console.log('[auth] Connected to MongoDB Atlas - accounts are stored PERMANENTLY');
         // Одноразова конвертація старих масивів друзів/запитів (айді) у ніки
         const all = await accountsCollection.find({}).toArray();
+        for (const account of all) {
+            if (account && account.id && Array.isArray(account.sessionTokens)) {
+                for (const tokenHash of account.sessionTokens) {
+                    if (typeof tokenHash === 'string' && /^[a-f0-9]{64}$/.test(tokenHash)) {
+                        accountSessions.set(tokenHash, account.id);
+                    }
+                }
+            }
+        }
         const idToNick = new Map();
         all.forEach(a => { if (a && a.id && a.nick) idToNick.set(a.id, a.nick); });
         for (const a of all) {
@@ -793,6 +846,30 @@ function createDevCardDeck() {
 const presenceBySocket = new Map(); // socketId -> { playerId, inGame }
 const socketsByPlayer = new Map();  // playerId -> Set<socketId>
 
+function hashAccountSession(sessionToken) {
+    return crypto.createHash('sha256').update(sessionToken).digest('hex');
+}
+
+async function createAccountSession(accountId) {
+    const sessionToken = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashAccountSession(sessionToken);
+    const result = await accountsCollection.updateOne(
+        { id: accountId },
+        { $addToSet: { sessionTokens: tokenHash } }
+    );
+    if (!result.matchedCount) throw new Error('Account not found while creating session');
+    accountSessions.set(tokenHash, accountId);
+    return sessionToken;
+}
+
+function getAuthenticatedAccountId(socket, sessionToken) {
+    if (typeof sessionToken !== 'string' || !/^[a-f0-9]{64}$/.test(sessionToken)) return null;
+    const accountId = accountSessions.get(hashAccountSession(sessionToken));
+    if (!accountId) return null;
+    socket.data.accountId = accountId;
+    return accountId;
+}
+
 // ===== FRIENDS: робота з ніками =====
 // Друзі та запити зберігаються в БД як НІКИ (а не айді), тому:
 // 1) ніки унікальні (генератор + перевірка при зміні ніка);
@@ -907,12 +984,9 @@ function canPlaceSettlementServer(vertexKey, playerId, room) {
     }
 
     for (const [vk2, bld] of room.buildings) {
-        if ((bld.type === 'settlement' || bld.type === 'city') && bld.playerId === playerId) {
-            // Rule: settlements of the SAME player must be at least 2 edges apart
-            // No exception - minimum 2 edges required between any two settlements of the same player
+        if (bld.type === 'settlement' || bld.type === 'city') {
             if (vk2 === vertexKey) return false;
             if (neighborKeys.includes(vk2)) {
-                // Road exists between them - can't place (2 edges minimum)
                 return false;
             }
         }
@@ -920,6 +994,23 @@ function canPlaceSettlementServer(vertexKey, playerId, room) {
     // Check if vertex is already occupied by ANY player
     if (room.buildings.has(vertexKey)) return false;
     return true;
+}
+
+function isVertexConnectedServer(vertexKey, playerId, room) {
+    if (!room.topology) return false;
+    const vertex = room.topology.vertices.get(vertexKey);
+    if (!vertex || !vertex.pos) return false;
+    const round3 = value => Math.round(value * 1000);
+    for (const [edgeKey, edge] of room.topology.edges) {
+        if (!edge || !edge.va || !edge.vb) continue;
+        const touchesVertex = [edge.va, edge.vb].some(point =>
+            round3(point.x) === round3(vertex.pos.x) && round3(point.y) === round3(vertex.pos.y)
+        );
+        if (!touchesVertex) continue;
+        const road = room.buildings.get(edgeKey);
+        if (road && road.type === 'road' && road.playerId === playerId) return true;
+    }
+    return false;
 }
 // ===== END HELPER FUNCTIONS =====
 
@@ -933,6 +1024,272 @@ function syncBuildingsToRoom(roomCode, room) {
     const buildingsData = getBuildingsArray(room);
     io.to(roomCode).emit('sync-buildings', { buildings: buildingsData });
     return buildingsData;
+}
+
+const RESOURCE_TYPES = ['wood', 'brick', 'geese', 'water', 'stone'];
+const HEX_DIRECTIONS = [
+    { q: 0, r: -1, s: 1 },
+    { q: -1, r: 0, s: 1 },
+    { q: -1, r: 1, s: 0 },
+    { q: 0, r: 1, s: -1 },
+    { q: 1, r: 0, s: -1 },
+    { q: 1, r: -1, s: 0 }
+];
+
+function createServerTopology(mapData) {
+    if (!mapData || !mapData.center || !Array.isArray(mapData.ring1) ||
+        !Array.isArray(mapData.ring2) || !Array.isArray(mapData.ring3)) return null;
+    const hexes = [mapData.center, ...mapData.ring1, ...mapData.ring2, ...mapData.ring3];
+    if (hexes.some(hex => !hex || ![hex.q, hex.r, hex.s].every(Number.isInteger) ||
+        hex.q + hex.r + hex.s !== 0)) return null;
+
+    const hexKey = hex => `${hex.q},${hex.r},${hex.s}`;
+    const hexKeys = hexes.map(hexKey);
+    const hexSet = new Set(hexKeys);
+    if (hexSet.size !== hexKeys.length) return null;
+    const edges = new Map();
+    const vertices = new Map();
+    for (const hex of hexes) {
+        const centerX = Math.sqrt(3) * hex.q + Math.sqrt(3) / 2 * hex.r;
+        const centerY = 1.5 * hex.r;
+        const corners = Array.from({ length: 6 }, (_, i) => {
+            const angle = Math.PI / 180 * (60 * i - 30);
+            return { x: (centerX + Math.cos(angle)) * 40, y: (centerY + Math.sin(angle)) * 40 };
+        });
+
+        for (let i = 0; i < 6; i++) {
+            const unitX = centerX + Math.cos(Math.PI / 180 * (60 * i - 30));
+            const unitY = centerY + Math.sin(Math.PI / 180 * (60 * i - 30));
+            const vertexKey = `${Math.round(unitX * 1000)},${Math.round(unitY * 1000)}`;
+            if (!vertices.has(vertexKey)) vertices.set(vertexKey, { hexes: [], pos: corners[i] });
+            const vertex = vertices.get(vertexKey);
+            if (!vertex.hexes.some(adjacent => hexKey(adjacent) === hexKey(hex))) vertex.hexes.push(hex);
+
+            const direction = HEX_DIRECTIONS[(6 - i) % 6];
+            const neighbor = { q: hex.q + direction.q, r: hex.r + direction.r, s: hex.s + direction.s };
+            if (!hexSet.has(hexKey(neighbor))) continue;
+            const neighborKey = hexKey(neighbor);
+            const firstKey = hexKey(hex);
+            const key = firstKey < neighborKey ? `${firstKey}|${neighborKey}` : `${neighborKey}|${firstKey}`;
+            if (!edges.has(key)) {
+                edges.set(key, {
+                    hex1: hex,
+                    hex2: neighbor,
+                    cx: (corners[i].x + corners[(i + 1) % 6].x) / 2,
+                    cy: (corners[i].y + corners[(i + 1) % 6].y) / 2,
+                    va: corners[i],
+                    vb: corners[(i + 1) % 6]
+                });
+            }
+        }
+    }
+    return { edges, vertices };
+}
+
+function shuffleServerValues(values) {
+    const shuffled = values.slice();
+    for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = crypto.randomInt(i + 1);
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    return shuffled;
+}
+
+function generateServerHexRing(radius) {
+    if (radius === 0) return [{ q: 0, r: 0, s: 0 }];
+    const directions = [
+        { q: 0, r: -1, s: 1 }, { q: -1, r: 0, s: 1 },
+        { q: -1, r: 1, s: 0 }, { q: 0, r: 1, s: -1 },
+        { q: 1, r: 0, s: -1 }, { q: 1, r: -1, s: 0 }
+    ];
+    const hexes = [];
+    let current = { q: radius, r: 0, s: -radius };
+    for (const direction of directions) {
+        for (let step = 0; step < radius; step++) {
+            hexes.push({ ...current });
+            current = {
+                q: current.q + direction.q,
+                r: current.r + direction.r,
+                s: current.s + direction.s
+            };
+        }
+    }
+    return hexes;
+}
+
+function generateServerMap() {
+    const center = { q: 0, r: 0, s: 0 };
+    const ring1 = generateServerHexRing(1);
+    const ring2 = generateServerHexRing(2);
+    const ring3 = generateServerHexRing(3);
+    const land = [...ring1, ...ring2];
+    const hexKey = hex => `${hex.q},${hex.r},${hex.s}`;
+    const landKeys = new Set(land.map(hexKey));
+    const neighbors = hex => HEX_DIRECTIONS.map(direction => ({
+        q: hex.q + direction.q,
+        r: hex.r + direction.r,
+        s: hex.s + direction.s
+    }));
+    const orderedLand = land.slice().sort((a, b) =>
+        neighbors(b).filter(hex => landKeys.has(hexKey(hex))).length -
+        neighbors(a).filter(hex => landKeys.has(hexKey(hex))).length
+    );
+
+    const resources = { [hexKey(center)]: 'desert' };
+    const resourceCounts = { wood: 4, brick: 3, geese: 4, water: 4, stone: 3 };
+    const assignedResources = new Map();
+    function placeResources(index) {
+        if (index === orderedLand.length) return true;
+        const hex = orderedLand[index];
+        const key = hexKey(hex);
+        const adjacentResources = neighbors(hex).map(hexKey).map(adjacent => assignedResources.get(adjacent));
+        for (const resource of shuffleServerValues(Object.keys(resourceCounts))) {
+            if (resourceCounts[resource] === 0 || adjacentResources.includes(resource)) continue;
+            resourceCounts[resource]--;
+            assignedResources.set(key, resource);
+            if (placeResources(index + 1)) return true;
+            assignedResources.delete(key);
+            resourceCounts[resource]++;
+        }
+        return false;
+    }
+    if (!placeResources(0)) throw new Error('Unable to generate a legal resource distribution');
+    for (const [key, resource] of assignedResources) resources[key] = resource;
+
+    const numberCounts = { 2: 1, 3: 2, 4: 2, 5: 2, 6: 2, 8: 2, 9: 2, 10: 2, 11: 2, 12: 1 };
+    const assignedNumbers = new Map();
+    const usedResourceNumbers = new Set();
+    function placeNumbers(index) {
+        if (index === orderedLand.length) return true;
+        const hex = orderedLand[index];
+        const key = hexKey(hex);
+        const resource = assignedResources.get(key);
+        const adjacentNumbers = neighbors(hex).map(hexKey).map(adjacent => assignedNumbers.get(adjacent));
+        for (const number of shuffleServerValues(Object.keys(numberCounts).map(Number))) {
+            const pair = `${number}:${resource}`;
+            if (numberCounts[number] === 0 || adjacentNumbers.includes(number) || usedResourceNumbers.has(pair)) continue;
+            numberCounts[number]--;
+            assignedNumbers.set(key, number);
+            usedResourceNumbers.add(pair);
+            if (placeNumbers(index + 1)) return true;
+            assignedNumbers.delete(key);
+            usedResourceNumbers.delete(pair);
+            numberCounts[number]++;
+        }
+        return false;
+    }
+    if (!placeNumbers(0)) throw new Error('Unable to generate a legal number distribution');
+    const numbers = Object.fromEntries(assignedNumbers);
+
+    const ocean = {};
+    const offset = crypto.randomInt(ring3.length);
+    const orderedOcean = ring3.map((_, index) => ring3[(index + offset) % ring3.length]);
+    const portCount = Math.ceil(orderedOcean.length / 2);
+    const portResources = shuffleServerValues(['wood', 'brick', 'geese', 'water', 'stone']);
+    let resourcePortIndex = 0;
+    let placedPortCount = 0;
+    for (let index = 0; index < orderedOcean.length; index++) {
+        const hex = orderedOcean[index];
+        const key = hexKey(hex);
+        if (index % 2 !== 0) {
+            ocean[key] = { type: 'ocean', resource: null, landEdges: [], portCorners: null };
+            continue;
+        }
+        const adjacentLandEdges = neighbors(hex)
+            .map((neighbor, neighborIndex) => landKeys.has(hexKey(neighbor)) ? (6 - neighborIndex) % 6 : -1)
+            .filter(edge => edge !== -1);
+        const touchesLand = Array.from({ length: 6 }, (_, corner) =>
+            adjacentLandEdges.includes((corner + 5) % 6) || adjacentLandEdges.includes(corner)
+        );
+        let portCorners = null;
+        for (let corner = 0; corner < 6; corner++) {
+            const nextCorner = (corner + 1) % 6;
+            if (touchesLand[corner] && touchesLand[nextCorner]) {
+                portCorners = [corner, nextCorner];
+                break;
+            }
+        }
+        if (!portCorners) {
+            ocean[key] = { type: 'ocean', resource: null, landEdges: [], portCorners: null };
+            continue;
+        }
+        let type = placedPortCount % 2 === 0 ? 'port3' : 'port2';
+        if (placedPortCount === portCount - 1) type = 'port2';
+        const resource = type === 'port2' ? portResources[resourcePortIndex++ % portResources.length] : null;
+        ocean[key] = { type, resource, landEdges: adjacentLandEdges, portCorners };
+        placedPortCount++;
+    }
+
+    return { center, ring1, ring2, ring3, resources, numbers, ocean };
+}
+
+function syncResourcesToRoom(roomCode, room) {
+    const resources = {};
+    for (const [playerId, playerResources] of room.playerResources || []) {
+        resources[playerId] = { ...playerResources };
+    }
+    io.to(roomCode).emit('resources-synced', { resources });
+}
+
+function syncDevCardsToSocket(socket, room) {
+    const hand = room.devCardHands && room.devCardHands.get(socket.id);
+    socket.emit('sync-dev-cards', {
+        devCardHands: { [socket.id]: Array.isArray(hand) ? hand : [] }
+    });
+}
+
+function syncDevCardsPrivately(room) {
+    for (const player of room.players) {
+        const socket = io.sockets.sockets.get(player.id);
+        if (socket) syncDevCardsToSocket(socket, room);
+    }
+}
+
+function emitActionError(socket, room, message) {
+    const playerResources = room.playerResources && room.playerResources.get(socket.id);
+    const devCardHand = room.devCardHands && room.devCardHands.get(socket.id);
+    socket.emit('action-error', {
+        message,
+        playerResources: playerResources ? { ...playerResources } : null,
+        devCardHand: Array.isArray(devCardHand) ? devCardHand : null,
+        robber: room.robber || null
+    });
+}
+
+function getBestTradeRatioServer(room, playerId, resource) {
+    let hasAnyPort = false;
+    let hasResourcePort = false;
+    const ocean = room.gameState && room.gameState.ocean;
+    if (!ocean || !room.topology || !room.topology.vertices) return 4;
+
+    for (const [hexKey, port] of Object.entries(ocean)) {
+        if (!port || (port.type !== 'port3' && port.type !== 'port2')) continue;
+        const [q, r, s] = hexKey.split(',').map(Number);
+        if (![q, r, s].every(Number.isFinite) || !Array.isArray(port.portCorners)) continue;
+        const centerX = Math.sqrt(3) * q + Math.sqrt(3) / 2 * r;
+        const centerY = 1.5 * r;
+
+        for (const cornerIndex of port.portCorners) {
+            if (!Number.isInteger(cornerIndex) || cornerIndex < 0 || cornerIndex > 5) continue;
+            const angle = Math.PI / 180 * (60 * cornerIndex - 30);
+            const vertexKey = Math.round((centerX + Math.cos(angle)) * 1000) + ',' +
+                Math.round((centerY + Math.sin(angle)) * 1000);
+            const building = room.buildings.get(vertexKey);
+            if (!building || building.playerId !== playerId ||
+                (building.type !== 'settlement' && building.type !== 'city')) continue;
+
+            if (port.type === 'port3') hasAnyPort = true;
+            if (port.type === 'port2' && port.resource === resource) hasResourcePort = true;
+        }
+    }
+
+    if (hasResourcePort) return 2;
+    return hasAnyPort ? 3 : 4;
+}
+
+function isPlayersRegularTurn(room, playerId) {
+    return room.gamePhase === 'regular-turn' &&
+        room.turnOrder[room.currentTurnIndex] === playerId;
 }
 
 // ===== Перехід у початкове будівництво (спільний для 'dice-roll' і 'matchmaking-start-game') =====
@@ -1224,13 +1581,9 @@ function broadcastMedals(room, roomCode) {
     io.to(roomCode).emit('medals-synced', medals);
 }
 
-// Compute a player's victory points on the server (authoritative)
-// Includes: settlements (1 VP), cities (2 VP), unused VP dev cards (+1 each),
-// largest army medal (+2), longest road medal (+2)
-function computeVictoryPointsServer(room, playerId) {
+function computePublicVictoryPointsServer(room, playerId) {
     let vp = 0;
 
-    // 1) Settlements (1 VP) and cities (2 VP) from server-authoritative buildings
     if (room.buildings) {
         for (const [, bld] of room.buildings) {
             if (bld.playerId !== playerId) continue;
@@ -1239,7 +1592,21 @@ function computeVictoryPointsServer(room, playerId) {
         }
     }
 
-    // 2) Victory point dev cards (unused) from server-authoritative hands
+    if (room.largestArmy && room.largestArmy.holderId === playerId) vp += 2;
+    if (room.longestRoad && room.longestRoad.holderId === playerId) vp += 2;
+    return vp;
+}
+
+function getPublicVictoryPointsForRoom(room) {
+    const publicVP = {};
+    for (const player of room.players) {
+        publicVP[player.id] = computePublicVictoryPointsServer(room, player.id);
+    }
+    return publicVP;
+}
+
+function computeVictoryPointsServer(room, playerId) {
+    let vp = computePublicVictoryPointsServer(room, playerId);
     if (room.devCardHands) {
         const hand = room.devCardHands.get(playerId) || [];
         for (const card of hand) {
@@ -1249,29 +1616,28 @@ function computeVictoryPointsServer(room, playerId) {
         }
     }
 
-    // 3) Largest army medal (+2 VP)
-    if (room.largestArmy && room.largestArmy.holderId === playerId) {
-        vp += 2;
-    }
-
-    // 4) Longest road medal (+2 VP)
-    if (room.longestRoad && room.longestRoad.holderId === playerId) {
-        vp += 2;
-    }
-
     return vp;
 }
 
 // NEW: Check if any player has reached 10 victory points
 function checkVictory(roomCode, room) {
-    // Compute VP authoritatively on the server for each player
+    if (room.status === 'game-over') return;
+    if (!room.playerVP) room.playerVP = new Map();
     for (const p of room.players) {
-        const vp = computeVictoryPointsServer(room, p.id);
-        // Store the authoritative VP so clients can sync from it
-        if (!room.playerVP) room.playerVP = new Map();
-        room.playerVP.set(p.id, vp);
+        room.playerVP.set(p.id, computeVictoryPointsServer(room, p.id));
+    }
 
-        if (vp >= 10) {
+    const publicVP = getPublicVictoryPointsForRoom(room);
+    for (const p of room.players) {
+        io.to(p.id).emit('vp-synced', {
+            playerId: p.id,
+            vp: room.playerVP.get(p.id) || 0,
+            playerVP: publicVP
+        });
+    }
+
+    for (const p of room.players) {
+        if ((room.playerVP.get(p.id) || 0) >= 10) {
             // Player has reached 10 VP and wins the game
             room.winnerId = p.id;
             room.status = 'game-over';
@@ -1299,6 +1665,9 @@ function resetRoomForRestart(roomCode, room) {
     
     // Reset all game state
     room.status = 'in-game';
+    room.gameStarted = true;
+    room.gameState = generateServerMap();
+    room.topology = createServerTopology(room.gameState);
     room.gamePhase = 'dice-roll';
     room.diceRolls = new Map();
     room.initialBuildOrder = [];
@@ -1308,13 +1677,13 @@ function resetRoomForRestart(roomCode, room) {
     room.currentTurnIndex = 0;
     room.turnState = {
         diceRolled: false,
-        actionsLocked: true
+        actionsLocked: true,
+        robberMovePending: false,
+        roadsCardUsed: false
     };
+    room.freeRoads = new Map();
+    room.turnNumber = 0;
     room.buildings = new Map();
-    // NOTE: room.topology is NOT reset to null here.
-    // If the host sends a NEW topology via 'store-topology' before the restart completes,
-    // that new topology will be used for the next game. Otherwise the previous topology
-    // is retained so server-side validation still works for the reused map.
     room.robber = { hexKey: null, placedBy: null };
     room.devCardHands = new Map();
     room.knightCards = new Map();
@@ -1326,11 +1695,6 @@ function resetRoomForRestart(roomCode, room) {
     room.playerVP = new Map();
     room.playerResources = new Map();
     room.pendingKnightCards = new Map();
-    // NOTE: room.gameState is NOT reset to null here.
-    // If the host sends a NEW map via 'store-map' before voting for restart,
-    // that new map will be used for the next game. Otherwise the previous
-    // map is reused (which still gives players a valid board to play on).
-    
     // Initialize player resources for all players
     for (const p of room.players) {
         room.playerResources.set(p.id, { wood: 0, brick: 0, geese: 0, water: 0, stone: 0 });
@@ -1428,8 +1792,17 @@ io.on('connection', (socket) => {
                     }
                 }
                 await accountsCollection.insertOne(account);
+                const sessionToken = await createAccountSession(account.id);
                 console.log('[auth] Register (Atlas):', login, '->', account.id);
-                socket.emit('auth-register-result', { success: true, playerId: account.id, nick: account.nick, login: account.login, cups: 0, email: account.email || '' });
+                socket.emit('auth-register-result', {
+                    success: true,
+                    playerId: account.id,
+                    nick: account.nick,
+                    login: account.login,
+                    cups: 0,
+                    email: account.email || '',
+                    sessionToken
+                });
             } catch (e) {
                 console.error('[auth] Register error:', e.message);
                 socket.emit('auth-register-result', { success: false, error: 'Помилка бази даних' });
@@ -1462,8 +1835,17 @@ io.on('connection', (socket) => {
                         await accountsCollection.updateOne({ id: account.id }, { $set: { password: hashPassword(password) } });
                     } catch (_) { }
                 }
+                const sessionToken = await createAccountSession(account.id);
                 console.log('[auth] Login (Atlas):', account.login, '->', account.id);
-                socket.emit('auth-login-result', { success: true, playerId: account.id, nick: account.nick, login: account.login, cups: account.cups || 0, email: account.email || '' });
+                socket.emit('auth-login-result', {
+                    success: true,
+                    playerId: account.id,
+                    nick: account.nick,
+                    login: account.login,
+                    cups: account.cups || 0,
+                    email: account.email || '',
+                    sessionToken
+                });
             } catch (e) {
                 console.error('[auth] Login error:', e.message);
                 socket.emit('auth-login-result', { success: false, error: 'Помилка бази даних' });
@@ -1472,9 +1854,36 @@ io.on('connection', (socket) => {
         }
     });
 
+    socket.on('auth-validate', async ({ sessionToken } = {}) => {
+        const playerId = getAuthenticatedAccountId(socket, sessionToken);
+        if (!playerId || !accountsCollection) {
+            socket.emit('auth-validate-result', { valid: false });
+            return;
+        }
+        try {
+            const account = await accountsCollection.findOne({ id: playerId });
+            if (!account) {
+                accountSessions.delete(hashAccountSession(sessionToken));
+                socket.emit('auth-validate-result', { valid: false });
+                return;
+            }
+            socket.emit('auth-validate-result', {
+                valid: true,
+                playerId: account.id,
+                nick: account.nick,
+                login: account.login,
+                cups: account.cups || 0,
+                email: account.email || ''
+            });
+        } catch (error) {
+            console.error('[auth] Validate error:', error.message);
+            socket.emit('auth-validate-result', { valid: undefined });
+        }
+    });
+
     // ===== PRESENCE: акаунт в мережі (клієнт надсилає при кожному конекті) =====
-    socket.on('presence-online', ({ playerId, inGame }) => {
-        playerId = String(playerId || '');
+    socket.on('presence-online', ({ sessionToken, inGame } = {}) => {
+        const playerId = getAuthenticatedAccountId(socket, sessionToken);
         if (!playerId) return;
         presenceBySocket.set(socket.id, { playerId, inGame: !!inGame });
         if (!socketsByPlayer.has(playerId)) socketsByPlayer.set(playerId, new Set());
@@ -1496,8 +1905,8 @@ io.on('connection', (socket) => {
 
     // ===== AUTH: ПРИВ'ЯЗКА EMAIL ДО АКАУНТА (кнопка в профілі) =====
     // Email потрібен, щоб гравець міг відновити пароль через код з листа.
-    socket.on('account-bind-email', async ({ playerId, email }) => {
-        playerId = String(playerId || '');
+    socket.on('account-bind-email', async ({ sessionToken, email } = {}) => {
+        const playerId = getAuthenticatedAccountId(socket, sessionToken);
         const norm = normalizeEmail(email);
 
         if (!playerId) {
@@ -1533,8 +1942,8 @@ io.on('connection', (socket) => {
 
     });
     // ===== FRIENDS: СПИСОК ДРУЗІВ =====
-    socket.on('friends-get', async ({ playerId }) => {
-        playerId = String(playerId || '');
+    socket.on('friends-get', async ({ sessionToken } = {}) => {
+        const playerId = getAuthenticatedAccountId(socket, sessionToken);
 
         if (!playerId) {
             socket.emit('friends-get-result', { success: false, error: 'Не вказано айді гравця' });
@@ -1564,8 +1973,8 @@ io.on('connection', (socket) => {
     });
 
     // ===== FRIENDS: НАДСИЛАННЯ ЗАПИТУ НА ДРУЖБУ =====
-    socket.on('friends-request', async ({ playerId, friendId }) => {
-        playerId = String(playerId || '').trim();
+    socket.on('friends-request', async ({ sessionToken, friendId } = {}) => {
+        const playerId = getAuthenticatedAccountId(socket, sessionToken);
         friendId = String(friendId || '').trim();
 
         if (!playerId || !friendId) {
@@ -1618,8 +2027,8 @@ io.on('connection', (socket) => {
     });
 
     // ===== FRIENDS: ПРИЙНЯТИ ЗАПИТ (взаємна дружба) =====
-    socket.on('friends-accept', async ({ playerId, friendNick }) => {
-        playerId = String(playerId || '').trim();
+    socket.on('friends-accept', async ({ sessionToken, friendNick } = {}) => {
+        const playerId = getAuthenticatedAccountId(socket, sessionToken);
         friendNick = String(friendNick || '').trim();
         if (!playerId || !friendNick) {
             socket.emit('friends-accept-result', { success: false, error: 'Немає даних запиту' });
@@ -1644,6 +2053,18 @@ io.on('connection', (socket) => {
                 await accountsCollection.updateOne({ id: friendNick }, { $addToSet: { friends: me.nick } });
                 console.log('[friends] Accepted (Atlas):', me.login, '<->', fr.nick);
                 socket.emit('friends-accept-result', { success: true, friend: { nick: fr.nick } });
+                // Push-повідомлення відправнику запиту, щоб його список оновився одразу
+                try {
+                    const senderSockets = socketsByPlayer.get(fr.id);
+                    if (senderSockets && senderSockets.size) {
+                        for (const sid of senderSockets) {
+                            io.to(sid).emit('friends-accepted', {
+                                friend: { nick: me.nick },
+                                message: me.nick + ' прийняв твій запит на дружбу!'
+                            });
+                        }
+                    }
+                } catch (_) {}
             } catch (e) {
                 console.error('[friends] Accept error:', e.message);
                 socket.emit('friends-accept-result', { success: false, error: 'Помилка бази даних' });
@@ -1653,8 +2074,8 @@ io.on('connection', (socket) => {
     });
 
     // ===== FRIENDS: ВІДХИЛИТИ ЗАПИТ =====
-    socket.on('friends-decline', async ({ playerId, friendNick }) => {
-        playerId = String(playerId || '').trim();
+    socket.on('friends-decline', async ({ sessionToken, friendNick } = {}) => {
+        const playerId = getAuthenticatedAccountId(socket, sessionToken);
         friendNick = String(friendNick || '').trim();
         if (!playerId || !friendNick) {
             socket.emit('friends-decline-result', { success: false, error: 'Немає даних запиту' });
@@ -1665,6 +2086,19 @@ io.on('connection', (socket) => {
             try {
                 await accountsCollection.updateOne({ id: playerId }, { $pull: { requests: friendNick } });
                 socket.emit('friends-decline-result', { success: true });
+                // Push-повідомлення відправнику запиту про відхилення
+                try {
+                    const senderAcc = await accountsCollection.findOne({ nick: friendNick });
+                    const senderSockets = senderAcc ? socketsByPlayer.get(senderAcc.id) : null;
+                    if (senderSockets && senderSockets.size) {
+                        for (const sid of senderSockets) {
+                            io.to(sid).emit('friends-declined', {
+                                friend: { nick: me.nick },
+                                message: me.nick + ' відхилив твій запит на дружбу.'
+                            });
+                        }
+                    }
+                } catch (_) {}
             } catch (e) {
                 console.error('[friends] Decline error:', e.message);
                 socket.emit('friends-decline-result', { success: false, error: 'Помилка бази даних' });
@@ -1674,8 +2108,8 @@ io.on('connection', (socket) => {
     });
 
     // ===== FRIENDS: ВИДАЛИТИ ІЗ ДРУЗІВ (взаємно, в обох гравців) =====
-    socket.on('friends-remove', async ({ playerId, friendNick }) => {
-        playerId = String(playerId || '').trim();
+    socket.on('friends-remove', async ({ sessionToken, friendNick } = {}) => {
+        const playerId = getAuthenticatedAccountId(socket, sessionToken);
         friendNick = String(friendNick || '').trim();
         if (!playerId || !friendNick) {
             socket.emit('friends-remove-result', { success: false, error: 'Немає даних' });
@@ -1698,6 +2132,15 @@ io.on('connection', (socket) => {
                 await accountsCollection.updateOne({ nick: friendNick }, { $pull: { friends: me.nick } });
                 console.log('[friends] Removed (Atlas):', me.login, '-/->', friendNick);
                 socket.emit('friends-remove-result', { success: true });
+                // Push-повідомлення обом сторонам про видалення з друзів
+                try {
+                    const meSockets = socketsByPlayer.get(playerId);
+                    const frAcc = await accountsCollection.findOne({ nick: friendNick });
+                    const frSockets = frAcc ? socketsByPlayer.get(frAcc.id) : null;
+                    const notify = (sids) => { if (sids && sids.size) for (const sid of sids) io.to(sid).emit('friends-removed', { friend: { nick: friendNick } }); };
+                    notify(meSockets);
+                    notify(frSockets);
+                } catch (_) {}
             } catch (e) {
                 console.error('[friends] Remove error:', e.message);
                 socket.emit('friends-remove-result', { success: false, error: 'Помилка бази даних' });
@@ -1707,8 +2150,12 @@ io.on('connection', (socket) => {
     });
 
     // ===== FRIENDS: КІЛЬКІСТЬ ЗАПИТІВ (для червоного бейджа) =====
-    socket.on('requests-count', async ({ playerId }) => {
-        playerId = String(playerId || '');
+    socket.on('requests-count', async ({ sessionToken } = {}) => {
+        const playerId = getAuthenticatedAccountId(socket, sessionToken);
+        if (!playerId) {
+            socket.emit('requests-count-result', { success: false, error: 'Потрібно увійти в акаунт' });
+            return;
+        }
         // ===== MongoDB Atlas =====
         if (accountsCollection) {
             try {
@@ -1722,8 +2169,12 @@ io.on('connection', (socket) => {
     });
 
     // ===== USERS: ПОШУК ГРАВЦЯ ЗА АЙДІ (живий пошук у вікні додавання) =====
-    socket.on('users-search', async ({ excludePlayerId, query }) => {
-        excludePlayerId = String(excludePlayerId || '');
+    socket.on('users-search', async ({ sessionToken, query } = {}) => {
+        const excludePlayerId = getAuthenticatedAccountId(socket, sessionToken);
+        if (!excludePlayerId) {
+            socket.emit('users-search-result', { success: false, error: 'Потрібно увійти в акаунт' });
+            return;
+        }
         const q = String(query || '').trim().toLowerCase();
         const LIMIT = 8;
 
@@ -1765,8 +2216,12 @@ io.on('connection', (socket) => {
     });
 
     // ===== USERS: ВИПАДКОВИЙ СПИСОК РЕАЛЬНИХ АКАУНТІВ (для додавання в друзі) =====
-    socket.on('users-random', async ({ excludePlayerId }) => {
-        excludePlayerId = String(excludePlayerId || '');
+    socket.on('users-random', async ({ sessionToken } = {}) => {
+        const excludePlayerId = getAuthenticatedAccountId(socket, sessionToken);
+        if (!excludePlayerId) {
+            socket.emit('users-random-result', { success: false, error: 'Потрібно увійти в акаунт' });
+            return;
+        }
         const LIMIT = 12;
         const statusOf = (me, acc) => {
             const myFriends = (me && Array.isArray(me.friends)) ? me.friends : [];
@@ -1798,9 +2253,11 @@ io.on('connection', (socket) => {
 
     // Create room
     socket.on('create-room', ({ roomName, playerName, maxPlayers, color, avatar }) => {
+        roomName = normalizeDisplayName(roomName, 'Кімната', 40);
+        playerName = normalizeDisplayName(playerName, 'Гравець', 32);
         // Check if room name already exists
         const existingRoom = Array.from(rooms.values()).find(room => 
-            room.name.toLowerCase() === (roomName || 'Кімната').toLowerCase()
+            room.name.toLowerCase() === roomName.toLowerCase()
         );
         
         if (existingRoom) {
@@ -1815,17 +2272,19 @@ io.on('connection', (socket) => {
         
         const room = {
             code: roomCode,
-            name: roomName || 'Кімната',
+            name: roomName,
             host: socket.id,
             maxPlayers: maxPlayers || 4,
             players: [{
                 id: socket.id,
-                name: playerName || 'Гравець',
+                name: playerName,
                 isHost: true,
                 color: color || defaultColors[0],
                 avatar: (Number.isInteger(avatar) && avatar >= 0 && avatar <= 19) ? avatar : 0
             }],
-            gameState: null,
+            gameState: generateServerMap(),
+            gameStarted: false,
+            rejoinTokens: new Map(),
             createdAt: Date.now(),
             status: 'waiting', // 'waiting' or 'in-game'
             gamePhase: null, // 'dice-roll', 'initial-build', 'regular-turn'
@@ -1837,7 +2296,9 @@ io.on('connection', (socket) => {
             currentTurnIndex: 0,
             turnState: {
                 diceRolled: false, // has current player rolled?
-                actionsLocked: true // locked until dice rolled
+                actionsLocked: true, // locked until dice rolled
+                robberMovePending: false,
+                roadsCardUsed: false
             },
             buildings: new Map(), // edgeKey/vertexKey -> {playerId, color, type}
             topology: null, // Cloud version topology support
@@ -1851,8 +2312,12 @@ io.on('connection', (socket) => {
             restartReady: new Set(), // player IDs who clicked "Play Again"
             restarting: false, // true while restarting (waiting for new map)
             restartBlocked: false, // true if a player left during game-over (restart disabled)
-            playerVP: new Map() // playerId -> current victory points (synced from client)
+            playerVP: new Map(), // playerId -> current victory points (computed on server)
+            freeRoads: new Map(),
+            turnNumber: 0
         };
+        room.topology = createServerTopology(room.gameState);
+        room.rejoinTokens.set(socket.id, createRejoinToken());
         
         rooms.set(roomCode, room);
         socket.join(roomCode);
@@ -1861,7 +2326,8 @@ io.on('connection', (socket) => {
             roomCode,
             roomName: room.name,
             maxPlayers: room.maxPlayers,
-            players: room.players
+            players: room.players,
+            rejoinToken: room.rejoinTokens.get(socket.id)
         });
         
         // Notify all clients about room list update
@@ -1870,6 +2336,7 @@ io.on('connection', (socket) => {
 
     // Join room
     socket.on('join-room', ({ roomCode, playerName, color, avatar }) => {
+        playerName = normalizeDisplayName(playerName, 'Гравець', 32);
         const room = rooms.get(roomCode);
         
         if (!room) {
@@ -1898,11 +2365,13 @@ io.on('connection', (socket) => {
         
         room.players.push({
             id: socket.id,
-            name: playerName || 'Гравець',
+            name: playerName,
             isHost: false,
             color: assignedColor,
             avatar: (Number.isInteger(avatar) && avatar >= 0 && avatar <= 19) ? avatar : 0
         });
+        if (!(room.rejoinTokens instanceof Map)) room.rejoinTokens = new Map();
+        room.rejoinTokens.set(socket.id, createRejoinToken());
         
         socket.join(roomCode);
         
@@ -1915,7 +2384,8 @@ io.on('connection', (socket) => {
         socket.emit('room-joined', {
             roomCode,
             roomName: room.name,
-            players: room.players
+            players: room.players,
+            rejoinToken: room.rejoinTokens.get(socket.id)
         });
         
         // Update room list
@@ -1923,104 +2393,28 @@ io.on('connection', (socket) => {
     });
 
     // Rejoin room after page navigation
-    socket.on('rejoin-room', ({ roomCode, isHost, oldPlayerId, playerName }) => {
-        console.log('[server] rejoin-room', { roomCode, isHost, oldPlayerId, socketId: socket.id });
+    socket.on('rejoin-room', ({ roomCode, rejoinToken }) => {
+        console.log('[server] rejoin-room', { roomCode, socketId: socket.id });
         const room = rooms.get(roomCode);
         if (!room) {
-            // Кімната не існула — повідомляємо клієнту, щоб він почав новий пошук
             socket.emit('room-not-found', { roomCode });
             return;
         }
 
-        // ===== Preserve the same player record on reconnect (NO duplicates) =====
-        // id запису ДО ремапу — саме його інші клієнти тримають у локальних
-        // turnOrder/buildOrder/PO. Передається в 'player-returned', щоб ті
-        // одразу оновили свої структури (інакше панель черги ходів показує
-        // фолбек «Гравець xxxx» із сірою іконкою, доки не дійде черга).
-        let previousId = null;
-
-        // 1) Основний шлях: прямий ремап за oldPlayerId (навігація splash -> index)
-        if (oldPlayerId && room.players.some(p => p.id === oldPlayerId)) {
-            previousId = oldPlayerId;
-        }
-        remapPlayerIdEverywhere(room, oldPlayerId, socket.id);
-
-        if (isHost) room.host = socket.id;
-
-        // Check if player already exists in the room (by socket.id after remap)
-        let existingPlayer = room.players.find(p => p.id === socket.id);
-
-        // 2) Збіг за іменем серед ВІДКЛЮЧЕНИХ гравців (той самий фізичний гравець
-        //    повернувся, але sessionStorage містив id, якого сервер ніколи не бачив)
-        if (!existingPlayer && playerName) {
-            const nameMatch = room.players.find(p =>
-                p.id !== socket.id &&
-                p.disconnected === true &&
-                p.name === playerName
-            );
-            if (nameMatch) {
-                previousId = nameMatch.id;
-                remapPlayerIdEverywhere(room, nameMatch.id, socket.id);
-                existingPlayer = room.players.find(p => p.id === socket.id);
-                console.log('[server] rejoin-room: reused disconnected player by name (no duplicate)', { playerName, socketId: socket.id });
-            }
-        }
-
-        // 3) Реаттач до відключеного запису навіть якщо ім'я невідоме.
-        //    rejoin-room емітять ЛИШЕ гравці, що повертаються, тому відключений
-        //    запис у кімнаті завжди кращий варіант, ніж створення дубліката.
+        const oldPlayerId = resolveRejoinToken(room, rejoinToken);
+        const existingPlayer = oldPlayerId && room.players.find(player => player.id === oldPlayerId);
         if (!existingPlayer) {
-            const disconnectedPlayers = room.players.filter(p => p.id !== socket.id && p.disconnected === true);
-            let reattach = null;
-            if (disconnectedPlayers.length === 1) {
-                reattach = disconnectedPlayers[0];
-            } else if (disconnectedPlayers.length > 1) {
-                // Якщо ролі відрізняються — предпочту запис із такою ж роллю (host/не host)
-                const byRole = disconnectedPlayers.filter(p => !!p.isHost === !!isHost);
-                reattach = byRole[0] || disconnectedPlayers[0];
-            }
-            if (reattach) {
-                previousId = reattach.id;
-                remapPlayerIdEverywhere(room, reattach.id, socket.id);
-                existingPlayer = room.players.find(p => p.id === socket.id);
-                console.log('[server] rejoin-room: reattached to disconnected player entry (no duplicate)', { reattachedName: reattach.name, socketId: socket.id });
-            }
-        }
-
-        // 3.5) Матчмейкінг: reattach до запису з МЕРТВИМ сокетом. Під час навігації
-        //      splash -> index дисконнект splash-сокета ігнорується (handshake), тому
-        //      запис гравця НЕ помічений disconnected — і гілка 3 його не знаходить.
-        //      Якщо старий oldPlayerId уже втрачено (перезапуск гри/рематч залишив
-        //      у sessionStorage id попередньої катки), ghost-guard нижче кидав
-        //      room-not-found живому гравцю. Надійна ознака «свого мертвого запису»:
-        //      сокет цього id більше не існує на сервері.
-        if (!existingPlayer && room.isMatchmaking) {
-            const deadEntries = room.players.filter(p => p.id !== socket.id && !io.sockets.sockets.has(p.id));
-            let deadCandidate = null;
-            if (deadEntries.length === 1) {
-                deadCandidate = deadEntries[0];
-            } else if (deadEntries.length > 1 && playerName) {
-                deadCandidate = deadEntries.find(p => p.name === playerName) || null;
-            }
-            if (deadCandidate) {
-                previousId = deadCandidate.id;
-                remapPlayerIdEverywhere(room, deadCandidate.id, socket.id);
-                existingPlayer = room.players.find(p => p.id === socket.id);
-                console.log('[server] rejoin-room: reattached to dead-socket player entry (navigation/stale id)', { reattachedName: deadCandidate.name, oldEntryId: deadCandidate.id, socketId: socket.id });
-            }
-        }
-
-        // 4) ЗАХИСТ ВІД «ПРИМАРА»: поки гра триває (gamePhase встановлено) нових
-        //    учасників у кімнаті не буває — rejoin-room емітять лише ті, хто
-        //    повертається. Якщо запис не знайдено, це застарілий ідентифікатор
-        //    (перезапуск гри), а НЕ новий гравець. Раніше тут створювався новий
-        //    запис — саме звідси третій «неіснуючий» гравець (вікно
-        //    «Очікування гравців... (2/3)», кидки кубика від примари тощо).
-        if (!existingPlayer && (room.gamePhase || room.players.length >= (room.maxPlayers || 4))) {
-            console.log('[server] rejoin-room: game in progress, no matching entry — rejecting (ghost guard)', { roomCode, socketId: socket.id, oldPlayerId });
-            socket.emit('room-not-found', { roomCode, reason: 'no-player-entry' });
+            socket.emit('room-not-found', { roomCode, reason: 'invalid-rejoin-credential' });
             return;
         }
+        const previousId = oldPlayerId;
+        remapPlayerIdEverywhere(room, oldPlayerId, socket.id);
+        const rejoinedPlayer = room.players.find(player => player.id === socket.id);
+        if (!rejoinedPlayer) {
+            socket.emit('room-not-found', { roomCode, reason: 'invalid-rejoin-credential' });
+            return;
+        }
+        issueRejoinToken(room, socket.id, socket);
 
         // Приєднуємо сокет до socket-кімнати ЯКМОГА РАНІШЕ: всі далі йдуть
         // broadcast'и (player-returned, game-state-sync тощо) шлються через
@@ -2029,16 +2423,14 @@ io.on('connection', (socket) => {
         socket.join(roomCode);
 
         // Гравець повернувся — скасовуємо таймери очікування повернення.
-        // Ключ таймера — server-side id запису НА МОМЕНТ відключення, тому
-        // чистимо і за previousId (id, з яким планували таймер), і за клієнтським
-        // oldPlayerId, і за новим socket.id — щоб таймер гарантовано помер.
+        // Ключ таймера — server-side id запису на момент відключення.
         clearDisconnectTimer(roomCode, oldPlayerId);
         if (previousId) clearDisconnectTimer(roomCode, previousId);
         clearDisconnectTimer(roomCode, socket.id);
         io.to(roomCode).emit('player-returned', {
             playerId: socket.id,
             previousId: previousId,
-            playerName: (existingPlayer && existingPlayer.name) || playerName || null,
+            playerName: rejoinedPlayer.name || null,
             roomCode: roomCode
         });
 
@@ -2089,22 +2481,7 @@ io.on('connection', (socket) => {
 
         // 4) Останній засіб — створити новий запис (гравця, якого раніше в кімнаті
         //    не було взагалі). Використовуємо передане ім'я, а не дефолтне.
-        if (!existingPlayer) {
-            console.log('[server] rejoin-room: no matching entry, pushing new player', { roomCode, socketId: socket.id, oldPlayerId });
-            const rejoinDefaultColors = ['red', 'blue', 'yellow', 'green'];
-            const rejoinUsedColors = new Set(room.players.map(p => p.color).filter(c => c));
-            const rejoinAssignedColor = rejoinDefaultColors.find(c => !rejoinUsedColors.has(c)) || 'red';
-            room.players.push({
-                id: socket.id,
-                name: playerName || 'Гравець',
-                isHost: isHost,
-                disconnected: false,
-                color: rejoinAssignedColor
-            });
-            existingPlayer = room.players[room.players.length - 1];
-        } else {
-            console.log('[server] rejoin-room: player found, no duplicate created', { roomCode, socketId: socket.id });
-        }
+        console.log('[server] rejoin-room: authenticated player returned', { roomCode, socketId: socket.id });
 
         // If every player is connected again, allow restart once more
         // (restart gets blocked when someone disconnects during game-over)
@@ -2170,7 +2547,7 @@ io.on('connection', (socket) => {
             socket.emit('vp-synced', {
                 playerId: socket.id,
                 vp: room.playerVP.get(socket.id) || 0,
-                playerVP: Object.fromEntries(room.playerVP)
+                playerVP: getPublicVictoryPointsForRoom(room)
             });
         }
 
@@ -2240,37 +2617,27 @@ io.on('connection', (socket) => {
     });
 
     // Client can explicitly request current game state (fallback if events were missed)
-    socket.on('request-game-state', ({ roomCode, oldPlayerId }) => {
-        console.log('[server] request-game-state', { roomCode, socketId: socket.id, oldPlayerId });
+    socket.on('request-game-state', ({ roomCode, rejoinToken }) => {
+        console.log('[server] request-game-state', { roomCode, socketId: socket.id });
         const room = rooms.get(roomCode);
         if (!room) return;
 
-        // Ensure this socket is in the room or can be mapped from the old player ID
         let player = room.players.find(p => p.id === socket.id);
-        if (!player && oldPlayerId) {
-            const oldPlayerIndex = room.players.findIndex(p => p.id === oldPlayerId);
-            if (oldPlayerIndex !== -1) {
-                room.players[oldPlayerIndex].id = socket.id;
-                room.players[oldPlayerIndex].disconnected = false;
-                player = room.players[oldPlayerIndex];
-
-                // Гравець повернувся — скасовуємо таймер автозакриття катки/кімнати
-                clearDisconnectTimer(roomCode, oldPlayerId);
-                clearDisconnectTimer(roomCode, socket.id);
-                console.log('[server] request-game-state: mapped old player ID to new socket ID', { oldPlayerId, newSocketId: socket.id });
-
-                // Повний ремап усіх структур (devCardHands, playerVP тощо включно)
-                remapPlayerIdEverywhere(room, oldPlayerId, socket.id);
-                // Відновлюємо прапорець disconnected і пов'язуємо запис із кімнатою,
-                // бо remapPlayerIdEverywhere міг не знайти запис, якщо він уже був
-                // переміщений раніше — у цьому разі нічого робити не треба.
+        const previousId = player ? socket.id : resolveRejoinToken(room, rejoinToken);
+        if (!player && previousId) {
+            player = room.players.find(entry => entry.id === previousId);
+            if (player) {
+                remapPlayerIdEverywhere(room, previousId, socket.id);
+                player = room.players.find(entry => entry.id === socket.id);
+                clearDisconnectTimer(roomCode, previousId);
                 socket.join(roomCode);
             }
         }
         if (!player) {
-            console.warn('[server] request-game-state: player not found in room', { roomCode, socketId: socket.id, oldPlayerId });
+            console.warn('[server] request-game-state: invalid rejoin credential', { roomCode, socketId: socket.id });
             return;
         }
+        issueRejoinToken(room, socket.id, socket);
 
         // If the previous game has ended, report the final result instead of
         // resume-game events (clients in the room lobby ignore this event)
@@ -2294,12 +2661,7 @@ io.on('connection', (socket) => {
             socket.emit('robber-synced', { robber: room.robber });
         }
         
-        // Send dev card hands for all players
-        const devCardHandsData = {};
-        for (const [playerId, hand] of room.devCardHands) {
-            devCardHandsData[playerId] = hand;
-        }
-        socket.emit('sync-dev-cards', { devCardHands: devCardHandsData });
+        syncDevCardsToSocket(socket, room);
 
         // Ресурси и ПО (Issue #6): клієнт надсилає request-game-state ДВІЧІ при кожному
         // rejoin (одразу + через 2 с). Якщо resources-synced/vp-synced з rejoin-room
@@ -2317,7 +2679,7 @@ io.on('connection', (socket) => {
             socket.emit('vp-synced', {
                 playerId: socket.id,
                 vp: room.playerVP.get(socket.id) || 0,
-                playerVP: Object.fromEntries(room.playerVP)
+                playerVP: getPublicVictoryPointsForRoom(room)
             });
         }
 
@@ -2410,27 +2772,21 @@ io.on('connection', (socket) => {
         socket.emit('rooms-list', getRoomsList());
     });
 
-    // Store map state
-    socket.on('store-map', ({ roomCode, mapData }) => {
+    // The client cannot replace the server-generated map.
+    socket.on('store-map', ({ roomCode } = {}) => {
         const room = rooms.get(roomCode);
-        if (room && room.host === socket.id) {
-            room.gameState = mapData;
+        if (room && room.host === socket.id &&
+            (room.status === 'waiting' || room.status === 'game-over')) {
+            if (!room.gameState) room.gameState = generateServerMap();
+            room.topology = createServerTopology(room.gameState);
         }
     });
 
-    // Store topology (cloud version feature)
-    socket.on('store-topology', ({ roomCode, topology }) => {
+    // Rebuild topology from the server's board data; never trust client geometry.
+    socket.on('store-topology', ({ roomCode }) => {
         const room = rooms.get(roomCode);
         if (room && room.host === socket.id) {
-            // ЗАХИСТ: клієнт (index.html matchmaking-can-start) надсилає topology: null,
-            // якщо топологія ще не згенерована — без перевірки це валило весь сервер
-            // (TypeError: Cannot read properties of null (reading 'edges')).
-            if (!topology) return;
-            // Convert arrays back to Maps for server-side validation
-            room.topology = {
-                edges: new Map(topology.edges || []),
-                vertices: new Map(topology.vertices || [])
-            };
+            room.topology = createServerTopology(room.gameState);
         }
     });
 
@@ -2438,8 +2794,15 @@ io.on('connection', (socket) => {
     socket.on('start-game', ({ roomCode }) => {
         const room = rooms.get(roomCode);
         if (room && room.host === socket.id) {
+            if (room.gameStarted) return;
+            if (!room.topology) room.topology = createServerTopology(room.gameState);
+            if (!room.topology) {
+                socket.emit('action-error', { message: 'Не вдалося підготувати ігрове поле.' });
+                return;
+            }
             // Mark room as in-game
             room.status = 'in-game';
+            room.gameStarted = true;
             
             // Initialize game phase
             room.gamePhase = 'dice-roll';
@@ -2463,7 +2826,14 @@ io.on('connection', (socket) => {
             // (e.g., when a new game is started from the room lobby after game-over)
             room.turnOrder = [];
             room.currentTurnIndex = 0;
-            room.turnState = { diceRolled: false, actionsLocked: true };
+            room.turnState = {
+                diceRolled: false,
+                actionsLocked: true,
+                robberMovePending: false,
+                roadsCardUsed: false
+            };
+            room.freeRoads = new Map();
+            room.turnNumber = 0;
             room.largestArmy = { holderId: null, level: 0 };
             room.longestRoad = { holderId: null, level: 0 };
             room.winnerId = null;
@@ -2521,9 +2891,9 @@ io.on('connection', (socket) => {
     });
 
     // Handle dice roll during initial phase (2 dice, sum 2-12)
-    socket.on('dice-roll', ({ roomCode, playerId, die1, die2 }) => {
+    socket.on('dice-roll', ({ roomCode, playerId }) => {
         const room = rooms.get(roomCode);
-        if (!room || room.gamePhase !== 'dice-roll') return;
+        if (!room || room.status === 'game-over' || room.gamePhase !== 'dice-roll') return;
         
         // Кидати може лише РЕАЛЬНИЙ учасник кімнати і лише від свого імені:
         // кидок «примари» ламав лічильник («Очікування гравців... (2/3)»),
@@ -2531,12 +2901,17 @@ io.on('connection', (socket) => {
         if (playerId !== socket.id) return;
         if (!room.players.some(p => p.id === socket.id)) return;
         
-        // Validate dice values (1-6 each)
-        if (die1 < 1 || die1 > 6 || die2 < 1 || die2 > 6) return;
-        
+        // Сервер генерує випадкові кубики — клієнт не може підробити результат
+        // початкового кидка для визначення черги ходу
+        const die1 = crypto.randomInt(1, 7);
+        const die2 = crypto.randomInt(1, 7);
         const total = die1 + die2;
         
         // Store the dice roll
+        if (room.diceRolls.has(playerId)) {
+            socket.emit('action-error', { message: 'Ви вже кинули кубик!' });
+            return;
+        }
         room.diceRolls.set(playerId, total);
         
         // Broadcast to all players
@@ -2567,10 +2942,11 @@ io.on('connection', (socket) => {
     // Handle initial build - player ends their turn (1 settlement + 2 roads per player, one by one)
     socket.on('initial-build-end-turn', ({ roomCode, playerId }) => {
         const room = rooms.get(roomCode);
-        if (!room || room.gamePhase !== 'initial-build') return;
+        if (!room || room.status === 'game-over' || room.gamePhase !== 'initial-build') return;
+        if (playerId !== socket.id || !room.players.some(p => p.id === socket.id)) return;
         
         // Verify it's this player's turn
-        const currentPlayerId = room.initialBuildOrder[room.currentInitialBuildIndex].playerId;
+        const currentPlayerId = room.initialBuildOrder[room.currentInitialBuildIndex]?.playerId;
         if (currentPlayerId !== playerId) {
             socket.emit('action-error', { message: 'Зараз не ваш хід!' });
             return;
@@ -2597,8 +2973,12 @@ io.on('connection', (socket) => {
             // Reset turn state
             room.turnState = {
                 diceRolled: false,
-                actionsLocked: true
+                actionsLocked: true,
+                robberMovePending: false,
+                roadsCardUsed: false
             };
+            room.freeRoads = new Map();
+            room.turnNumber = 0;
             
             // Sync buildings to ALL players before starting regular game
             syncBuildingsToRoom(roomCode, room);
@@ -2667,12 +3047,13 @@ io.on('connection', (socket) => {
         }
     });
 
-    // Handle regular dice roll (2 dice, during regular turn)
-    socket.on('regular-dice-roll', ({ roomCode, playerId, die1, die2 }) => {
+    // Handle regular dice roll request — сервер генерує кубики сам,
+    // клієнт не може підробити значення (захист від хаків типу «завжди 6 і 6»)
+    socket.on('regular-dice-roll', ({ roomCode, playerId }) => {
         const room = rooms.get(roomCode);
-        if (!room || room.gamePhase !== 'regular-turn') return;
+        if (!room || room.status === 'game-over' || room.gamePhase !== 'regular-turn') return;
         
-        // Лише реальний учасник кімнати і лише від свого імені (захист від «примар»)
+        // Лише реальний учасник кімнати і лише від свого імені
         if (playerId !== socket.id) return;
         if (!room.players.some(p => p.id === socket.id)) return;
         
@@ -2689,14 +3070,16 @@ io.on('connection', (socket) => {
             return;
         }
         
-        // Validate dice values
-        if (die1 < 1 || die1 > 6 || die2 < 1 || die2 > 6) return;
-        
+        // Сервер генерує випадкові кубики — клієнт не надсилає die1/die2
+        const die1 = crypto.randomInt(1, 7);
+        const die2 = crypto.randomInt(1, 7);
         const total = die1 + die2;
         
         // Mark that dice has been rolled
         room.turnState.diceRolled = true;
         room.turnState.actionsLocked = false;
+        room.turnState.lastRoll = total;
+        room.turnState.robberMovePending = total === 7;
         
         // Broadcast dice result to ALL players (for resource collection)
         io.to(roomCode).emit('regular-dice-rolled', {
@@ -2727,8 +3110,8 @@ io.on('connection', (socket) => {
         // Get robber hex key
         const robberHexKey = room.robber?.hexKey || null;
         
-        // Iterate through all buildings
-        for (const [buildingKey, building] of room.buildings) {
+        // A roll of seven moves the robber instead of producing resources.
+        if (total !== 7) for (const [buildingKey, building] of room.buildings) {
             if (building.type !== 'settlement' && building.type !== 'city') continue;
             
             const vertexKey = building.vertexKey || building.key;
@@ -2753,20 +3136,7 @@ io.on('connection', (socket) => {
                 if (!hexResource || hexResource === 'desert') continue;
                 
                 // Check if robber is on this hex
-                if (robberHexKey === hexKeyStr) {
-                    // Robber is here - resources go to the robber placer
-                    const robberPlacerId = room.robber?.placedBy;
-                    if (robberPlacerId && resourceGains.has(robberPlacerId)) {
-                        resourceGains.get(robberPlacerId)[hexResource] = (resourceGains.get(robberPlacerId)[hexResource] || 0) + multiplier;
-                    } else {
-                        // Страховка: placer невідомий (застарілий id із катки, де
-                        // rejoin стався ще до ремапу robber.placedBy) — ресурс не
-                        // зникає «в нікуду», а отримує власник будівлі біля гекса.
-                        if (resourceGains.has(building.playerId)) {
-                            resourceGains.get(building.playerId)[hexResource] = (resourceGains.get(building.playerId)[hexResource] || 0) + multiplier;
-                        }
-                    }
-                } else {
+                if (robberHexKey !== hexKeyStr) {
                     // Normal resource collection
                     const playerId = building.playerId;
                     if (resourceGains.has(playerId)) {
@@ -2822,7 +3192,8 @@ io.on('connection', (socket) => {
     socket.on('end-turn', ({ roomCode, playerId }) => {
         try {
             const room = rooms.get(roomCode);
-            if (!room || room.gamePhase !== 'regular-turn') return;
+            if (!room || room.status === 'game-over' || room.gamePhase !== 'regular-turn') return;
+            if (playerId !== socket.id || !room.players.some(p => p.id === socket.id)) return;
             
             // Verify it's this player's turn
             const currentPlayerId = room.turnOrder[room.currentTurnIndex];
@@ -2830,12 +3201,21 @@ io.on('connection', (socket) => {
                 socket.emit('action-error', { message: 'Зараз не ваш хід!' });
                 return;
             }
+            if (!room.turnState.diceRolled || room.turnState.robberMovePending ||
+                (room.pendingKnightCards && room.pendingKnightCards.has(socket.id))) {
+                socket.emit('action-error', { message: 'Спочатку завершіть кидок і розмістіть розбійника!' });
+                return;
+            }
+            if (room.freeRoads) room.freeRoads.set(socket.id, 0);
             
             // Reset turn state
             room.turnState = {
                 diceRolled: false,
-                actionsLocked: true
+                actionsLocked: true,
+                robberMovePending: false,
+                roadsCardUsed: false
             };
+            room.turnNumber = (room.turnNumber || 0) + 1;
             
             // Move to next player
             room.currentTurnIndex = (room.currentTurnIndex + 1) % room.turnOrder.length;
@@ -2884,20 +3264,41 @@ io.on('connection', (socket) => {
     // Sync a building action to all players (with validation)
     socket.on('sync-build', ({ roomCode, type, data }) => {
         const room = rooms.get(roomCode);
-        if (!room) return;
+        if (!room || room.status === 'game-over') return;
         
         const player = room.players.find(p => p.id === socket.id);
         if (!player) return;
-        
-        const key = data.edgeKey || data.vertexKey;
-        if (!key) return;
+        const rejectBuild = message => {
+            emitActionError(socket, room, message);
+            socket.emit('sync-buildings', { buildings: getBuildingsArray(room) });
+        };
+        if (!data || !['road', 'settlement', 'city'].includes(type)) {
+            rejectBuild('Невірна дія будівництва!');
+            return;
+        }
+
+        const key = type === 'road' ? data.edgeKey : data.vertexKey;
+        if (typeof key !== 'string' || !key) {
+            rejectBuild('Невірне місце будівництва!');
+            return;
+        }
+        if (!room.topology ||
+            (type === 'road' && !room.topology.edges.has(key)) ||
+            (type !== 'road' && !room.topology.vertices.has(key))) {
+            rejectBuild('Сервер не має перевіреної топології поля.');
+            return;
+        }
+        if (room.gamePhase === 'initial-build' && type === 'city') {
+            rejectBuild('Під час початкового будівництва міста не будуються.');
+            return;
+        }
         
         // VALIDATION: будівництво можливе лише у фазах initial-build/regular-turn.
         // У фазі dice-roll (зокрема, поки чекаємо карту від хозяїна — гейт переходу
         // в initial-build) будувати заборонено, інакше такі будівлі стер би пізній
         // matchmaking-start-game.
         if (room.gamePhase !== 'initial-build' && room.gamePhase !== 'regular-turn') {
-            socket.emit('action-error', { message: 'Спочатку киньте кубики!' });
+            rejectBuild('Спочатку киньте кубики!');
             return;
         }
 
@@ -2905,21 +3306,21 @@ io.on('connection', (socket) => {
         if (type === 'city') {
             const existing = room.buildings.get(key);
             if (!existing || existing.playerId !== socket.id || existing.type !== 'settlement') {
-                socket.emit('action-error', { message: 'Не можна покращити це місто!' });
+                rejectBuild('Не можна покращити це місто!');
                 return;
             }
         }
         // VALIDATION: Check if building spot is already taken (for non-city buildings)
         else if (room.buildings.has(key)) {
-            socket.emit('action-error', { message: 'Це місце вже зайняте!' });
+            rejectBuild('Це місце вже зайняте!');
             return;
         }
         
         // VALIDATION: During initial build, only current builder can place
         if (room.gamePhase === 'initial-build') {
-            const currentBuilderId = room.initialBuildOrder[room.currentInitialBuildIndex].playerId;
+            const currentBuilderId = room.initialBuildOrder[room.currentInitialBuildIndex]?.playerId;
             if (currentBuilderId !== socket.id) {
-                socket.emit('action-error', { message: 'Зараз не ваш хід!' });
+                rejectBuild('Зараз не ваш хід!');
                 return;
             }
         }
@@ -2927,14 +3328,16 @@ io.on('connection', (socket) => {
         if (room.gamePhase === 'regular-turn') {
             const currentPlayerId = room.turnOrder[room.currentTurnIndex];
             if (currentPlayerId !== socket.id) {
-                socket.emit('action-error', { message: 'Зараз не ваш хід!' });
+                rejectBuild('Зараз не ваш хід!');
                 return;
             }
         }
         
         // Check if dice has been rolled (only during regular turn, not initial-build)
-        if (room.gamePhase === 'regular-turn' && room.turnState && room.turnState.actionsLocked) {
-            socket.emit('action-error', { message: 'Спочатку киньте кубики!' });
+        if (room.gamePhase === 'regular-turn' && room.turnState &&
+            (room.turnState.actionsLocked || room.turnState.robberMovePending ||
+                (room.pendingKnightCards && room.pendingKnightCards.has(socket.id)))) {
+            rejectBuild('Спочатку киньте кубики!');
             return;
         }
         
@@ -2942,11 +3345,11 @@ io.on('connection', (socket) => {
         if (room.gamePhase === 'initial-build') {
             const progress = room.initialBuildProgress.get(socket.id) || { settlements: 0, roads: 0 };
             if (type === 'settlement' && progress.settlements >= 1) {
-                socket.emit('action-error', { message: 'Ви вже побудували 1 поселення під час початкового будівництва!' });
+                rejectBuild('Ви вже побудували 1 поселення під час початкового будівництва!');
                 return;
             }
             if (type === 'road' && progress.roads >= 2) {
-                socket.emit('action-error', { message: 'Ви вже побудували 2 дороги під час початкового будівництва!' });
+                rejectBuild('Ви вже побудували 2 дороги під час початкового будівництва!');
                 return;
             }
         }
@@ -2954,45 +3357,113 @@ io.on('connection', (socket) => {
         // SERVER-SIDE VALIDATION: Check topology rules
         if (room.topology) {
             if (type === 'road') {
-                // During initial build, skip connectivity validation for roads so that
-                // road counting is handled purely by initialBuildProgress tracking
-                if (room.gamePhase !== 'initial-build') {
-                    // Don't build if not connected to player's network
-                    if (!isEdgeConnectedServer(key, socket.id, room)) {
-                        socket.emit('action-error', { message: 'Дорога не з\'єднана з вашою мережею!' });
-                        return;
-                    }
+                if (!room.topology.edges.has(key)) {
+                    rejectBuild('Невірне місце для дороги!');
+                    return;
+                }
+                const progress = room.initialBuildProgress.get(socket.id) || { settlements: 0, roads: 0 };
+                if (room.gamePhase === 'initial-build' && progress.settlements < 1) {
+                    rejectBuild('Спочатку побудуйте початкове поселення!');
+                    return;
+                }
+                if (!isEdgeConnectedServer(key, socket.id, room)) {
+                    rejectBuild('Дорога не з\'єднана з вашою мережею!');
+                    return;
                 }
             } else if (type === 'settlement') {
+                if (!room.topology.vertices.has(key)) {
+                    rejectBuild('Невірне місце для поселення!');
+                    return;
+                }
                 // Don't build if too close to other settlements
                 try {
                     if (!canPlaceSettlementServer(key, socket.id, room)) {
-                        socket.emit('action-error', { message: 'Не можна будувати поселення тут (відстань або чужі дороги)!' });
+                        rejectBuild('Не можна будувати поселення тут (відстань або чужі дороги)!');
+                        return;
+                    }
+                    if (room.gamePhase === 'regular-turn' &&
+                        !isVertexConnectedServer(key, socket.id, room)) {
+                        rejectBuild('Поселення має бути з\'єднане з вашою дорогою!');
                         return;
                     }
                 } catch (e) {
                     console.error('Помилка у canPlaceSettlementServer:', e);
-                    socket.emit('action-error', { message: 'Помилка перевірки поселення!' });
+                    rejectBuild('Помилка перевірки поселення!');
                     return;
                 }
             } else if (type === 'city') {
+                if (!room.topology.vertices.has(key)) {
+                    rejectBuild('Невірне місце для міста!');
+                    return;
+                }
                 // City can only be built on own settlement
                 const existing = room.buildings.get(key);
                 if (!existing || existing.playerId !== socket.id || existing.type !== 'settlement') {
-                    socket.emit('action-error', { message: 'Не можна покращити це місто!' });
+                    rejectBuild('Не можна покращити це місто!');
                     return;
                 }
             }
         }
+
+        const pieceCounts = { road: 0, settlement: 0, city: 0 };
+        for (const building of room.buildings.values()) {
+            if (building.playerId === socket.id && pieceCounts[building.type] !== undefined) {
+                pieceCounts[building.type]++;
+            }
+        }
+        if ((type === 'road' && pieceCounts.road >= 15) ||
+            (type === 'settlement' && pieceCounts.settlement >= 5) ||
+            (type === 'city' && pieceCounts.city >= 4)) {
+            rejectBuild('Немає вільних фігур для будівництва!');
+            return;
+        }
         
+        // ===== СЕРВЕР СПИСУЄ РЕСУРСИ ЗА БУДІВНИЦТВО (авторитетно) =====
+        // Клієнт більше не може просто не списати реси чи надісати хибну кількість.
+        const BUILD_COSTS = {
+            road: { wood: 1, brick: 1 },
+            settlement: { wood: 1, brick: 1, geese: 1, water: 1 },
+            city: { stone: 3, water: 2 }
+        };
+        const isInitialPlacement = room.gamePhase === 'initial-build';
+        if (!room.freeRoads) room.freeRoads = new Map();
+        const playerFreeRoads = room.freeRoads && room.freeRoads.get(socket.id) || 0;
+        const isFreeRoad = type === 'road' && playerFreeRoads > 0;
+        const cost = BUILD_COSTS[type];
+        if (cost && !isInitialPlacement && !isFreeRoad) {
+            if (!room.playerResources) room.playerResources = new Map();
+            let playerRes = room.playerResources.get(socket.id);
+            if (!playerRes) {
+                playerRes = { wood: 0, brick: 0, geese: 0, water: 0, stone: 0 };
+                room.playerResources.set(socket.id, playerRes);
+            }
+            // Перевіряємо чи вистачає ресурсів
+            for (const [res, amount] of Object.entries(cost)) {
+                if ((playerRes[res] || 0) < amount) {
+                    rejectBuild('Недостатньо ресурсів для будівництва!');
+                    return;
+                }
+            }
+            // Списуємо ресурси
+            for (const [res, amount] of Object.entries(cost)) {
+                playerRes[res] -= amount;
+            }
+            room.playerResources.set(socket.id, playerRes);
+            // Розсилаємо оновлені реси всім (авторитетний стан)
+            syncResourcesToRoom(roomCode, room);
+        }
+
         // Store building with player info for validation
         room.buildings.set(key, {
             playerId: socket.id,
-            color: data.color || player.color,
+            color: player.color,
             type: type,
             edgeKey: data.edgeKey,
             vertexKey: data.vertexKey
         });
+        if (isFreeRoad) {
+            room.freeRoads.set(socket.id, playerFreeRoads - 1);
+        }
 
         // Update initial build progress
         if (room.gamePhase === 'initial-build') {
@@ -3008,7 +3479,7 @@ io.on('connection', (socket) => {
             data: {
                 ...data,
                 playerId: socket.id,
-                color: data.color || player.color
+                color: player.color
             },
             buildings: getBuildingsArray(room)
         });
@@ -3028,129 +3499,116 @@ io.on('connection', (socket) => {
 
     // Handle game actions
     socket.on('game-action', (data) => {
+        if (!data || typeof data !== 'object') return;
         const { roomCode, action, payload } = data;
         const room = rooms.get(roomCode);
-        if (!room) return;
+        if (!room || room.status === 'game-over') return;
+        if (!room.players.some(p => p.id === socket.id)) return;
+
+        const requireCurrentTurnAfterRoll = () => {
+            if (!isPlayersRegularTurn(room, socket.id)) {
+                emitActionError(socket, room, 'Зараз не ваш хід!');
+                return false;
+            }
+            if (!room.turnState || !room.turnState.diceRolled || room.turnState.actionsLocked ||
+                room.turnState.robberMovePending ||
+                (room.pendingKnightCards && room.pendingKnightCards.has(socket.id))) {
+                emitActionError(socket, room, 'Спочатку киньте кубики та розмістіть розбійника!');
+                return false;
+            }
+            return true;
+        };
 
         if (action === 'end-turn') {
-            // Перехід ходу до наступного гравця
-            const playerIds = Object.keys(room.players);
-            const currentIndex = playerIds.indexOf(room.gameState.currentPlayerId);
-            const nextIndex = (currentIndex + 1) % playerIds.length;
-            
-            room.gameState.currentPlayerId = playerIds[nextIndex];
-
-            // Повідомляємо ВСІМ гравцям про зміну ходу
-            io.to(roomCode).emit('game-state-update', {
-                type: 'turn-changed',
-                currentPlayerId: room.gameState.currentPlayerId,
-                gameState: room.gameState
-            });
+            emitActionError(socket, room, 'Використовуйте запит завершення ходу.');
         } 
         else if (action === 'build') {
-            // Зберігаємо побудований об'єкт
-            if (payload.type === 'road') {
-                room.gameState.roads.push(payload.data);
-            } else if (payload.type === 'settlement' || payload.type === 'city') {
-                room.gameState.buildings.push(payload.data);
-            }
-
-            // Розсилаємо ВСІМ гравцям оновлений стан будівництва
-            io.to(roomCode).emit('game-state-update', {
-                type: 'build-sync',
-                buildData: payload,
-                gameState: room.gameState
-            });
+            emitActionError(socket, room, 'Використовуйте перевірений запит будівництва.');
         }
         else if (action === 'place-robber') {
-        // Update robber position on server — use room.robber (NOT room.gameState.robber)
-        // room.robber is what regular-dice-roll uses for resource collection
-        // Robber on desert (knight move) should always be purple, regardless of who placed it
-        const robberPlayer = room.players.find(p => p.id === socket.id);
-        // Визначаємо ключ пустині з ресурсів карти (пустиня завжди одна);
-        // фолбек — прапорець fromKnight від клієнта
-        let desertKey = null;
-        if (room.gameState && room.gameState.resources) {
-            for (const [key, res] of Object.entries(room.gameState.resources)) {
-                if (res === 'desert') { desertKey = key; break; }
+            if (!payload || typeof payload.hexKey !== 'string' || !room.topology ||
+                !room.topology.vertices || !room.gameState || !room.gameState.resources) {
+                emitActionError(socket, room, 'Невірне місце для розбійника!');
+                return;
             }
-        }
-        const isDesertHex = (desertKey && payload.hexKey === desertKey) || payload.fromKnight === true;
-        room.robber = {
-            hexKey: payload.hexKey,
-            placedBy: socket.id,
-            // На пустині фішка нейтрально-фіолетова;
-            // при звичайній постановці — кольору гравця
-            color: isDesertHex ? 'purple' : (robberPlayer ? robberPlayer.color : 'purple')
-        };
-            
-            // ===== RESOURCE THEFT =====
-            // When robber is placed on a hex belonging to another player,
-            // check if that player has 7+ cards in hand and steal a random one
-            const targetPlayerId = payload.targetPlayerId;
-            
-            // If this is from a knight card, mark it as used now
-            if (payload.fromKnight && room.pendingKnightCards && room.pendingKnightCards.has(socket.id)) {
-                const knightCard = room.pendingKnightCards.get(socket.id);
-                knightCard.used = true;
-                
-                // Update knight count for largest army tracking
-                if (!room.knightCards.has(socket.id)) {
-                    room.knightCards.set(socket.id, 0);
+
+            const isKnightMove = !!(room.pendingKnightCards && room.pendingKnightCards.has(socket.id));
+            const canMoveFromSeven = isPlayersRegularTurn(room, socket.id) &&
+                room.turnState && room.turnState.robberMovePending;
+            const resourcesOnBoard = room.gameState.resources;
+            const targetResource = resourcesOnBoard[payload.hexKey];
+            if ((!isKnightMove && !canMoveFromSeven) ||
+                !Object.prototype.hasOwnProperty.call(resourcesOnBoard, payload.hexKey) ||
+                payload.hexKey === room.robber?.hexKey ||
+                (!isKnightMove && targetResource === 'desert') ||
+                (isKnightMove && targetResource !== 'desert')) {
+                emitActionError(socket, room, 'Розбійника зараз не можна розмістити тут!');
+                return;
+            }
+
+            const adjacentBuildings = [];
+            for (const [vertexKey, vertex] of room.topology.vertices) {
+                if (!vertex || !Array.isArray(vertex.hexes)) continue;
+                const touchesTarget = vertex.hexes.some(hex =>
+                    hex && `${hex.q},${hex.r},${hex.s}` === payload.hexKey
+                );
+                if (!touchesTarget) continue;
+                const building = room.buildings.get(vertexKey);
+                if (building && (building.type === 'settlement' || building.type === 'city')) {
+                    adjacentBuildings.push(building);
                 }
-                room.knightCards.set(socket.id, room.knightCards.get(socket.id) + 1);
-                
-                // Clear pending knight card
+            }
+
+            if (!isKnightMove &&
+                !adjacentBuildings.some(building => building.playerId !== socket.id)) {
+                emitActionError(socket, room, 'Оберіть гекс із поселенням суперника!');
+                return;
+            }
+
+            const robberPlayer = room.players.find(p => p.id === socket.id);
+            room.robber = {
+                hexKey: payload.hexKey,
+                placedBy: socket.id,
+                color: targetResource === 'desert' ? 'purple' : robberPlayer.color
+            };
+
+            if (isKnightMove) {
                 room.pendingKnightCards.delete(socket.id);
-                
-                // Recompute the largest army medal (with escalation) and broadcast
+                room.knightCards.set(socket.id, (room.knightCards.get(socket.id) || 0) + 1);
                 updateLargestArmy(room, roomCode);
+                syncDevCardsPrivately(room);
+            } else {
+                room.turnState.robberMovePending = false;
             }
-            if (targetPlayerId && targetPlayerId !== socket.id) {
-                // Initialize player resources if needed
-                if (!room.playerResources) {
-                    room.playerResources = new Map();
+
+            const victimIds = new Set(
+                adjacentBuildings
+                    .filter(building => building.playerId !== socket.id)
+                    .map(building => building.playerId)
+            );
+            if (!room.playerResources) room.playerResources = new Map();
+            if (!room.playerResources.has(socket.id)) {
+                room.playerResources.set(socket.id, { wood: 0, brick: 0, geese: 0, water: 0, stone: 0 });
+            }
+            for (const victimId of victimIds) {
+                if (!room.playerResources.has(victimId)) {
+                    room.playerResources.set(victimId, { wood: 0, brick: 0, geese: 0, water: 0, stone: 0 });
                 }
-                if (!room.playerResources.has(targetPlayerId)) {
-                    room.playerResources.set(targetPlayerId, { wood: 0, brick: 0, geese: 0, water: 0, stone: 0 });
-                }
-                if (!room.playerResources.has(socket.id)) {
-                    room.playerResources.set(socket.id, { wood: 0, brick: 0, geese: 0, water: 0, stone: 0 });
-                }
-                
-                const fromResources = room.playerResources.get(targetPlayerId);
+
+                const fromResources = room.playerResources.get(victimId);
                 const toResources = room.playerResources.get(socket.id);
-                
-                // Count total resources of the target player
-                const totalResources = fromResources.wood + fromResources.brick + fromResources.geese + 
-                                      fromResources.water + fromResources.stone;
-                
-                // Only steal if target has 7 or more resources (правило гри:
-                // крадіжка при постановці розбійника — тільки якщо у жертви 7+ карт)
-                let stolenResource = null;
-                if (totalResources >= 7) {
-                    // Find resources that the target player has
-                    const availableResources = [];
-                    if (fromResources.wood > 0) availableResources.push('wood');
-                    if (fromResources.brick > 0) availableResources.push('brick');
-                    if (fromResources.geese > 0) availableResources.push('geese');
-                    if (fromResources.water > 0) availableResources.push('water');
-                    if (fromResources.stone > 0) availableResources.push('stone');
-                    
-                    // If target has resources, steal one randomly
-                    if (availableResources.length > 0) {
-                        const randomIndex = Math.floor(Math.random() * availableResources.length);
-                        stolenResource = availableResources[randomIndex];
-                        
-                        // Transfer resource
-                        fromResources[stolenResource]--;
-                        toResources[stolenResource]++;
-                    }
+                const totalResources = RESOURCE_TYPES.reduce((sum, type) => sum + (fromResources[type] || 0), 0);
+                const availableResources = RESOURCE_TYPES.filter(type => fromResources[type] > 0);
+                const stolenResource = totalResources >= 7 && availableResources.length
+                    ? availableResources[crypto.randomInt(availableResources.length)]
+                    : null;
+
+                if (stolenResource) {
+                    fromResources[stolenResource]--;
+                    toResources[stolenResource]++;
                 }
-                
-                // Broadcast theft result to ALL players
                 io.to(roomCode).emit('resource-stolen', {
-                    fromPlayerId: targetPlayerId,
+                    fromPlayerId: victimId,
                     toPlayerId: socket.id,
                     resource: stolenResource,
                     success: stolenResource !== null,
@@ -3158,209 +3616,140 @@ io.on('connection', (socket) => {
                     playerId: socket.id
                 });
             }
-            
-            // Broadcast to all players
+
             io.to(roomCode).emit('game-state-update', {
                 type: 'robber-placed',
                 robber: room.robber,
                 gameState: room.gameState
             });
-            
-            // Also emit robber-synced event for clients to update their local state
-            io.to(roomCode).emit('robber-synced', {
-                robber: room.robber
-            });
+            io.to(roomCode).emit('robber-synced', { robber: room.robber });
+            syncResourcesToRoom(roomCode, room);
         }
         else if (action === 'activate-knight') {
-            // ===== SERVER-SIDE TURN VALIDATION FOR DEV CARDS =====
-            // Dev cards can only be used during the player's own turn AFTER rolling the dice
-            if (room.gamePhase !== 'regular-turn') {
-                socket.emit('action-error', { message: 'Карти розвитку можна використовувати тільки під час гри!' });
-                return;
-            }
-            const currentPlayerId = room.turnOrder[room.currentTurnIndex];
-            if (currentPlayerId !== socket.id) {
-                socket.emit('action-error', { message: 'Зараз не ваш хід!' });
-                return;
-            }
-            if (!room.turnState || !room.turnState.diceRolled || room.turnState.actionsLocked) {
-                socket.emit('action-error', { message: 'Спочатку киньте кубики!' });
-                return;
-            }
-            
-            // Track knight usage on server - use devCardHands
+            if (!requireCurrentTurnAfterRoll()) return;
             const playerHand = room.devCardHands.get(socket.id) || [];
-            const knightCard = payload && payload.cardId 
-                ? playerHand.find(c => c.id === payload.cardId && !c.used) 
-                : playerHand.find(c => c.type === 'knight' && !c.used);
-            
-            if (knightCard) {
-                // Mark card as used immediately to prevent reuse
-                knightCard.used = true;
-                
-                // Store pending knight card for tracking
-                if (!room.pendingKnightCards) {
-                    room.pendingKnightCards = new Map();
-                }
-                room.pendingKnightCards.set(socket.id, knightCard);
-                
-                // Broadcast to all players that knight activation started
-                io.to(roomCode).emit('game-state-update', {
-                    type: 'knight-activated',
-                    playerId: socket.id,
-                    cardId: knightCard.id,
-                    gameState: room.gameState
-                });
-                // Also emit direct event for client handlers
-                io.to(roomCode).emit('knight-activated', {
-                    playerId: socket.id,
-                    cardId: knightCard.id
-                });
+            const knightCard = playerHand.find(c =>
+                c.type === 'knight' && !c.used && (!payload?.cardId || c.id === payload.cardId)
+            );
+            const robberHexKey = room.robber && room.robber.hexKey;
+            const robberOnOwnTerritory = robberHexKey && Array.from(room.buildings.entries()).some(([key, building]) => {
+                if (building.playerId !== socket.id ||
+                    (building.type !== 'settlement' && building.type !== 'city')) return false;
+                const vertex = room.topology?.vertices?.get(key);
+                return vertex && Array.isArray(vertex.hexes) &&
+                    vertex.hexes.some(hex => hex && `${hex.q},${hex.r},${hex.s}` === robberHexKey);
+            });
+            if (!knightCard || !robberOnOwnTerritory) {
+                emitActionError(socket, room, 'Немає доступної карти лицаря або розбійник не на вашій території!');
+                return;
             }
+            knightCard.used = true;
+            if (!room.pendingKnightCards) room.pendingKnightCards = new Map();
+            room.pendingKnightCards.set(socket.id, knightCard);
+            io.to(roomCode).emit('game-state-update', {
+                type: 'knight-activated',
+                playerId: socket.id,
+                cardId: knightCard.id,
+                gameState: room.gameState
+            });
+            io.to(roomCode).emit('knight-activated', { playerId: socket.id, cardId: knightCard.id });
+            syncDevCardsPrivately(room);
         }
         else if (action === 'activate-roads') {
-            // ===== SERVER-SIDE TURN VALIDATION FOR DEV CARDS =====
-            if (room.gamePhase !== 'regular-turn') {
-                socket.emit('action-error', { message: 'Карти розвитку можна використовувати тільки під час гри!' });
+            if (!requireCurrentTurnAfterRoll()) return;
+            if (room.turnState.roadsCardUsed) {
+                emitActionError(socket, room, 'Карту доріг уже використано цього ходу!');
                 return;
             }
-            const currentPlayerId = room.turnOrder[room.currentTurnIndex];
-            if (currentPlayerId !== socket.id) {
-                socket.emit('action-error', { message: 'Зараз не ваш хід!' });
-                return;
-            }
-            if (!room.turnState || !room.turnState.diceRolled || room.turnState.actionsLocked) {
-                socket.emit('action-error', { message: 'Спочатку киньте кубики!' });
-                return;
-            }
-            
-            // Track roads card usage on server - use devCardHands
             const playerHand = room.devCardHands.get(socket.id) || [];
-            const roadsCard = payload && payload.cardId 
-                ? playerHand.find(c => c.id === payload.cardId && !c.used) 
-                : playerHand.find(c => c.type === 'roads' && !c.used);
-            
-            if (roadsCard) {
-                roadsCard.used = true;
-                
-                // Broadcast to all players
-                io.to(roomCode).emit('game-state-update', {
-                    type: 'roads-activated',
-                    playerId: socket.id,
-                    cardId: roadsCard.id,
-                    gameState: room.gameState
-                });
-                // Also emit direct event for client handlers
-                io.to(roomCode).emit('roads-activated', {
-                    playerId: socket.id,
-                    cardId: roadsCard.id
-                });
+            const roadsCard = playerHand.find(c =>
+                c.type === 'roads' && !c.used && (!payload?.cardId || c.id === payload.cardId)
+            );
+            const roadCount = Array.from(room.buildings.values()).filter(b =>
+                b.playerId === socket.id && b.type === 'road'
+            ).length;
+            if (!roadsCard || roadCount > 13) {
+                emitActionError(socket, room, 'Немає доступної карти або місця для двох доріг!');
+                return;
             }
+            roadsCard.used = true;
+            room.turnState.roadsCardUsed = true;
+            if (!room.freeRoads) room.freeRoads = new Map();
+            room.freeRoads.set(socket.id, 2);
+            io.to(roomCode).emit('game-state-update', {
+                type: 'roads-activated',
+                playerId: socket.id,
+                cardId: roadsCard.id,
+                gameState: room.gameState
+            });
+            io.to(roomCode).emit('roads-activated', { playerId: socket.id, cardId: roadsCard.id });
+            syncDevCardsPrivately(room);
         }
         else if (action === 'activate-plenty') {
-            // ===== SERVER-SIDE TURN VALIDATION FOR DEV CARDS =====
-            if (room.gamePhase !== 'regular-turn') {
-                socket.emit('action-error', { message: 'Карти розвитку можна використовувати тільки під час гри!' });
+            if (!requireCurrentTurnAfterRoll()) return;
+            const selectedResources = payload && payload.resources;
+            if (!Array.isArray(selectedResources) || selectedResources.length !== 2 ||
+                selectedResources.some(resource => !RESOURCE_TYPES.includes(resource))) {
+                emitActionError(socket, room, 'Для року достатку потрібно вибрати рівно два ресурси!');
                 return;
             }
-            const currentPlayerId = room.turnOrder[room.currentTurnIndex];
-            if (currentPlayerId !== socket.id) {
-                socket.emit('action-error', { message: 'Зараз не ваш хід!' });
-                return;
-            }
-            if (!room.turnState || !room.turnState.diceRolled || room.turnState.actionsLocked) {
-                socket.emit('action-error', { message: 'Спочатку киньте кубики!' });
-                return;
-            }
-            
-            // Track Year of Plenty card usage on server - use devCardHands
             const playerHand = room.devCardHands.get(socket.id) || [];
             const plentyCard = playerHand.find(c => c.type === 'plenty' && !c.used);
-            
-            if (plentyCard) {
-                plentyCard.used = true;
-                
-                // NOTE: Resources are NOT added here because the client already
-                // syncs them via 'sync-resources' action. Adding them again here
-                // would DOUBLE the resources on the server side.
-                
-                // Broadcast to all players
-                io.to(roomCode).emit('game-state-update', {
-                    type: 'plenty-activated',
-                    playerId: socket.id,
-                    gameState: room.gameState
-                });
-                // Also emit direct event for client handlers
-                io.to(roomCode).emit('plenty-activated', {
-                    playerId: socket.id
-                });
-                
-                // Sync dev cards to all players so the used status is preserved
-                const devCardHandsData = {};
-                for (const [pid, hand] of room.devCardHands) {
-                    devCardHandsData[pid] = hand;
-                }
-                io.to(roomCode).emit('sync-dev-cards', { devCardHands: devCardHandsData });
+            if (!plentyCard) {
+                emitActionError(socket, room, 'Немає невикористаної карти року достатку!');
+                return;
             }
+            if (!room.playerResources) room.playerResources = new Map();
+            const playerRes = room.playerResources.get(socket.id) ||
+                { wood: 0, brick: 0, geese: 0, water: 0, stone: 0 };
+            plentyCard.used = true;
+            for (const resource of selectedResources) playerRes[resource]++;
+            room.playerResources.set(socket.id, playerRes);
+            syncResourcesToRoom(roomCode, room);
+            io.to(roomCode).emit('game-state-update', {
+                type: 'plenty-activated',
+                playerId: socket.id,
+                gameState: room.gameState
+            });
+            io.to(roomCode).emit('plenty-activated', { playerId: socket.id });
+            syncDevCardsPrivately(room);
         }
         else if (action === 'sync-resources') {
-            // Client updated its own resources locally (trading, building, year of plenty, etc.)
-            // Sync the full resource state to the server so theft and buying work correctly
-            if (payload && payload.resources) {
-                if (!room.playerResources) {
-                    room.playerResources = new Map();
-                }
-                room.playerResources.set(socket.id, { ...payload.resources });
-            }
+            // ЗАБЛОКОВАНО: клієнт не може диктувати серверу кількість своїх ресурсів.
+            // Сервер сам веде room.playerResources як авторитетне джерело правди.
+            // Клієнт отримує оновлені реси через resources-synced від сервера.
+            console.warn('[sync-resources] Ignored client resource sync — server is authoritative');
         }
         else if (action === 'monopoly') {
-            // ===== SERVER-SIDE TURN VALIDATION FOR DEV CARDS =====
-            if (room.gamePhase !== 'regular-turn') {
-                socket.emit('action-error', { message: 'Карти розвитку можна використовувати тільки під час гри!' });
+            if (!requireCurrentTurnAfterRoll()) return;
+            const resource = payload && payload.resource;
+            if (!RESOURCE_TYPES.includes(resource)) {
+                emitActionError(socket, room, 'Невірний тип ресурсу!');
                 return;
             }
-            const currentPlayerId = room.turnOrder[room.currentTurnIndex];
-            if (currentPlayerId !== socket.id) {
-                socket.emit('action-error', { message: 'Зараз не ваш хід!' });
+            const monoPlayerHand = room.devCardHands.get(socket.id) || [];
+            const monoCard = monoPlayerHand.find(c => c.type === 'monopoly' && !c.used);
+            if (!monoCard) {
+                emitActionError(socket, room, 'Немає невикористаної карти монополії!');
                 return;
             }
-            if (!room.turnState || !room.turnState.diceRolled || room.turnState.actionsLocked) {
-                socket.emit('action-error', { message: 'Спочатку киньте кубики!' });
-                return;
-            }
-            
-            // ===== SERVER-SIDE RESOURCE TRANSFER =====
-            // Monopoly: ALL other players give ALL their resources of the selected type
+
             if (!room.playerResources) {
                 room.playerResources = new Map();
             }
-            
-            const resource = payload.resource;
-            if (!resource || !['wood', 'brick', 'geese', 'water', 'stone'].includes(resource)) {
-                socket.emit('action-error', { message: 'Невірний тип ресурсу!' });
-                return;
-            }
-            
-            // Initialize my resources if needed
             if (!room.playerResources.has(socket.id)) {
                 room.playerResources.set(socket.id, { wood: 0, brick: 0, geese: 0, water: 0, stone: 0 });
             }
             const myResources = room.playerResources.get(socket.id);
-            
-            // Collect resources from ALL other players
+            monoCard.used = true;
             let totalStolen = 0;
-            const stolenFrom = {}; // playerId -> stolenCount
-            
+            const stolenFrom = {};
             for (const player of room.players) {
-                if (player.id === socket.id) continue; // Skip self
-                
-                // Initialize player resources if needed
+                if (player.id === socket.id) continue;
                 if (!room.playerResources.has(player.id)) {
                     room.playerResources.set(player.id, { wood: 0, brick: 0, geese: 0, water: 0, stone: 0 });
                 }
                 const playerRes = room.playerResources.get(player.id);
-                
-                // Take ALL resources of this type
                 const stolenCount = playerRes[resource] || 0;
                 if (stolenCount > 0) {
                     playerRes[resource] -= stolenCount;
@@ -3369,15 +3758,6 @@ io.on('connection', (socket) => {
                     stolenFrom[player.id] = stolenCount;
                 }
             }
-            
-            // Mark the monopoly card as used in server dev card hand
-            const monoPlayerHand = room.devCardHands.get(socket.id) || [];
-            const monoCard = monoPlayerHand.find(c => c.type === 'monopoly' && !c.used);
-            if (monoCard) {
-                monoCard.used = true;
-            }
-            
-            // Broadcast monopoly result to all players
             io.to(roomCode).emit('game-state-update', {
                 type: 'monopoly-completed',
                 playerId: socket.id,
@@ -3386,7 +3766,6 @@ io.on('connection', (socket) => {
                 stolenFrom: stolenFrom,
                 myResources: myResources
             });
-            // Also emit direct event for client handlers
             io.to(roomCode).emit('monopoly-completed', {
                 playerId: socket.id,
                 resource: resource,
@@ -3394,118 +3773,51 @@ io.on('connection', (socket) => {
                 stolenFrom: stolenFrom,
                 myResources: myResources
             });
-            
-            // Sync updated resources to all players
-            const resourcesData = {};
-            for (const [pid, res] of room.playerResources) {
-                resourcesData[pid] = res;
+            syncResourcesToRoom(roomCode, room);
+            syncDevCardsPrivately(room);
+        }
+        else if (action === 'bank-trade') {
+            if (!requireCurrentTurnAfterRoll()) return;
+            const { fromResource, toResource } = payload || {};
+            if (!RESOURCE_TYPES.includes(fromResource) || !RESOURCE_TYPES.includes(toResource) ||
+                fromResource === toResource) {
+                emitActionError(socket, room, 'Невірно обрано ресурси для обміну!');
+                return;
             }
-            io.to(roomCode).emit('resources-synced', { resources: resourcesData });
+            const ratio = getBestTradeRatioServer(room, socket.id, fromResource);
+            const playerRes = room.playerResources && room.playerResources.get(socket.id);
+            if (!playerRes || (playerRes[fromResource] || 0) < ratio) {
+                emitActionError(socket, room, 'Недостатньо ресурсів для обміну!');
+                return;
+            }
+            playerRes[fromResource] -= ratio;
+            playerRes[toResource] = (playerRes[toResource] || 0) + 1;
+            syncResourcesToRoom(roomCode, room);
+            socket.emit('bank-trade-completed', { fromResource, toResource, ratio });
         }
         else if (action === 'steal-resource') {
-            // Handle robber stealing a random resource
-            const fromPlayerId = payload.fromPlayerId;
-            const toPlayerId = payload.toPlayerId;
-            
-            // Initialize player resources if needed
-            if (!room.playerResources) {
-                room.playerResources = new Map();
-            }
-            if (!room.playerResources.has(fromPlayerId)) {
-                room.playerResources.set(fromPlayerId, { wood: 0, brick: 0, geese: 0, water: 0, stone: 0 });
-            }
-            if (!room.playerResources.has(toPlayerId)) {
-                room.playerResources.set(toPlayerId, { wood: 0, brick: 0, geese: 0, water: 0, stone: 0 });
-            }
-            
-            // Get target player's resources
-            const fromResources = room.playerResources.get(fromPlayerId);
-            const toResources = room.playerResources.get(toPlayerId);
-            
-            // Count total resources of the target player
-            const totalResources = fromResources.wood + fromResources.brick + fromResources.geese + 
-                                  fromResources.water + fromResources.stone;
-            
-            // Only steal if target has 7 or more resources
-            let stolenResource = null;
-            if (totalResources >= 7) {
-                // Find resources that the target player has
-                const availableResources = [];
-                if (fromResources.wood > 0) availableResources.push('wood');
-                if (fromResources.brick > 0) availableResources.push('brick');
-                if (fromResources.geese > 0) availableResources.push('geese');
-                if (fromResources.water > 0) availableResources.push('water');
-                if (fromResources.stone > 0) availableResources.push('stone');
-                
-                // If target has resources, steal one randomly
-                if (availableResources.length > 0) {
-                    const randomIndex = Math.floor(Math.random() * availableResources.length);
-                    stolenResource = availableResources[randomIndex];
-                    
-                    // Transfer resource
-                    fromResources[stolenResource]--;
-                    toResources[stolenResource]++;
-                }
-            }
-            
-            // Broadcast to all players that a resource was stolen
-            io.to(roomCode).emit('resource-stolen', {
-                fromPlayerId: fromPlayerId,
-                toPlayerId: toPlayerId,
-                resource: stolenResource,
-                success: stolenResource !== null,
-                hasEnoughCards: totalResources >= 7,
-                playerId: socket.id
-            });
+            emitActionError(socket, room, 'Крадіжка виконується лише сервером під час переміщення розбійника.');
         }
         else if (action === 'cancel-dev-card') {
-            // Player cancelled a dev card action - restore the card to unused state
-            const playerId = socket.id;
-            const playerHand = room.devCardHands.get(playerId) || [];
-            const card = payload && payload.cardId
-                ? playerHand.find(c => c.id === payload.cardId)
-                : (payload && payload.cardType
-                    ? playerHand.find(c => c.type === payload.cardType && c.used)
-                    : null);
-            
-            if (card) {
-                card.used = false;
-                
-                // If this was a pending knight card, remove the pending state
-                if (card.type === 'knight' && room.pendingKnightCards && room.pendingKnightCards.has(playerId)) {
-                    room.pendingKnightCards.delete(playerId);
-                }
-                
-                // Sync dev cards to all players so the restored state is preserved
-                const devCardHandsData = {};
-                for (const [pid, hand] of room.devCardHands) {
-                    devCardHandsData[pid] = hand;
-                }
-                io.to(roomCode).emit('sync-dev-cards', { 
-                    devCardHands: devCardHandsData,
-                    remainingDeckCount: room.devCardDeck ? room.devCardDeck.length : 0
-                });
-            }
+            // A card is committed only together with its server-side effect;
+            // client cancellation before activation must not roll back prior use.
         }
         else if (action === 'buy-dev-card') {
-            // ===== SERVER-SIDE DEV CARD PURCHASE =====
+            if (!requireCurrentTurnAfterRoll()) return;
             const playerId = socket.id;
-            
-            // Initialize dev card hand if needed
+            if (!room.devCardHands) room.devCardHands = new Map();
             if (!room.devCardHands.has(playerId)) {
                 room.devCardHands.set(playerId, []);
             }
-            
-            // Check if player has resources (client should validate, but server double-checks)
             const playerRes = room.playerResources?.get(playerId);
             if (!playerRes || playerRes.stone < 1 || playerRes.geese < 1 || playerRes.water < 1) {
-                socket.emit('action-error', { message: 'Недостатньо ресурсів для покупки карти!' });
+                emitActionError(socket, room, 'Недостатньо ресурсів для покупки карти!');
                 return;
             }
             
             // Check if deck has cards
             if (!room.devCardDeck || room.devCardDeck.length === 0) {
-                socket.emit('action-error', { message: 'Колода карт розвитку порожня!' });
+                emitActionError(socket, room, 'Колода карт розвитку порожня!');
                 return;
             }
             
@@ -3513,6 +3825,7 @@ io.on('connection', (socket) => {
             playerRes.stone--;
             playerRes.geese--;
             playerRes.water--;
+            syncResourcesToRoom(roomCode, room);
             
             // Draw card from deck
             const card = room.devCardDeck.pop();
@@ -3526,24 +3839,15 @@ io.on('connection', (socket) => {
             io.to(roomCode).emit('game-state-update', {
                 type: 'dev-card-purchased',
                 playerId: playerId,
-                card: card,
-                remainingDeckCount: room.devCardDeck.length,
-                playerResources: playerRes
+                remainingDeckCount: room.devCardDeck.length
             });
-            // Also emit direct event for client handlers
-            io.to(roomCode).emit('dev-card-purchased', {
+            socket.emit('dev-card-purchased', {
                 playerId: playerId,
                 card: card,
                 remainingDeckCount: room.devCardDeck.length,
                 playerResources: playerRes
             });
-            
-            // Sync dev cards to all players
-            const devCardHandsData = {};
-            for (const [pid, hand] of room.devCardHands) {
-                devCardHandsData[pid] = hand;
-            }
-            io.to(roomCode).emit('sync-dev-cards', { devCardHands: devCardHandsData });
+            syncDevCardsPrivately(room);
 
             // Recompute the largest army medal (with escalation) and broadcast,
             // so the client gets updated UNUSED knight counts for army tracking.
@@ -3554,27 +3858,10 @@ io.on('connection', (socket) => {
         }
     });
 
-    // Sync victory points from client (server-authoritative check)
+    // Sync victory points from client — ЗАБЛОКОВАНО.
+    // Сервер сам рахує ОП і розсилає vp-synced. Клієнт не може підробити свої очки.
     socket.on('sync-vp', ({ roomCode, playerId, vp }) => {
-        const room = rooms.get(roomCode);
-        if (!room) return;
-        
-        // Only accept VP updates from the player themselves
-        if (playerId !== socket.id) return;
-        
-        // Store VP on server
-        if (!room.playerVP) room.playerVP = new Map();
-        room.playerVP.set(playerId, vp);
-        
-        // Broadcast VP update to all players
-        io.to(roomCode).emit('vp-synced', {
-            playerId,
-            vp,
-            playerVP: Object.fromEntries(room.playerVP)
-        });
-        
-        // Check for victory
-        checkVictory(roomCode, room);
+        console.warn('[sync-vp] Ignored client VP sync — server calculates VP authoritatively');
     });
 
     // Player votes to restart the game
@@ -3684,7 +3971,8 @@ io.on('connection', (socket) => {
     // ===== MATCHMAKING HANDLERS =====
 
     // Join matchmaking queue
-    socket.on('join-matchmaking', ({ playerName, avatar }) => {
+    socket.on('join-matchmaking', ({ playerName, avatar } = {}) => {
+        playerName = normalizeDisplayName(playerName, 'Гравець', 32);
         console.log('[matchmaking] Player joining queue:', socket.id, playerName);
 
         // Гравець уже сидить у незавершеній катці САМЕ ЦИМ сокетом (двійний
@@ -3711,7 +3999,7 @@ io.on('connection', (socket) => {
         // Add to queue
         matchmakingQueue.push({
             socketId: socket.id,
-            playerName: playerName || 'Гравець',
+            playerName,
             avatar: (Number.isInteger(avatar) && avatar >= 0 && avatar <= 19) ? avatar : 0,
             joinedAt: Date.now()
         });
@@ -3860,8 +4148,8 @@ io.on('connection', (socket) => {
         }
     });
 
-    // Handle matchmaking game start (host sends map)
-    socket.on('matchmaking-start-game', ({ roomCode, mapData, topology }) => {
+    // The host may request the transition, but the board always comes from the server.
+    socket.on('matchmaking-start-game', ({ roomCode } = {}) => {
         const room = rooms.get(roomCode);
         if (!room || room.host !== socket.id) return;
 
@@ -3872,26 +4160,24 @@ io.on('connection', (socket) => {
         // початкового будівництва ("поселення не відображаються", "Ви повинні
         // побудувати 1 село та 2 дороги"), а повторний game-started підміняв
         // карту гравцям посеред катки. Тепер лише надсилаємо актуальний стан.
-        if (room.gameState) {
+        if (room.gameStarted) {
             console.log('[matchmaking] start-game повторно — надсилаю актуальний стан без скидання');
             socket.emit('game-started', { mapSeed: room.gameState });
             socket.emit('sync-buildings', { buildings: getBuildingsArray(room) });
             return;
         }
 
-        // Store map data
-        room.gameState = mapData;
-
-        // Store topology
-        if (topology) {
-            room.topology = {
-                edges: new Map(topology.edges || []),
-                vertices: new Map(topology.vertices || [])
-            };
+        if (!room.gameState) room.gameState = generateServerMap();
+        room.topology = createServerTopology(room.gameState);
+        if (!room.topology) {
+            socket.emit('action-error', { message: 'Не вдалося перевірити ігрове поле.' });
+            room.gameState = null;
+            return;
         }
 
         // Initialize game state
         room.status = 'in-game';
+        room.gameStarted = true;
         // ВАЖЛИВО: фазу кубиків (gamePhase/diceRolls/initialBuild*/turn*) НЕ скидаємо!
         // Кімната матчмейкінгу створюється одразу у фазі 'dice-roll' (createMatchmakingGame),
         // тож гравці можуть встигнути КИНУТИ КУБИКИ ДО цього обробника — він летить
@@ -3907,6 +4193,9 @@ io.on('connection', (socket) => {
         room.restartBlocked = false;
         room.playerVP = new Map();
         room.playerResources = new Map();
+        room.freeRoads = new Map();
+        room.turnNumber = 0;
+        room.pendingKnightCards = new Map();
 
         // Initialize robber on desert hex
         let desertHexKey = '0,0,0';

@@ -105,27 +105,35 @@ function createWindow() {
 
     // Handle window close
     let _allowClose = false;
+    let _closeStarted = false;
     mainWindow.on('close', (e) => {
         if (_allowClose) return;
         e.preventDefault();
-        // Даємо рендереру шанс повідомити сервер про вихід із мультиплеєрної
-        // кімнати (leave-room), щоб кімната хазяїна закривалась МИТТЄВО,
-        // а не через 1-хвилинний grace-таймер. Якщо сторінка не відповість —
-        // все одно закриваємось за 300мс.
+        if (_closeStarted) return;
+        _closeStarted = true;
+
+        const closingWindow = mainWindow;
+        const finishClose = () => {
+            if (closingWindow.isDestroyed()) return;
+            _allowClose = true;
+            closingWindow.close();
+        };
+        const closeFallback = setTimeout(finishClose, 1000);
+
         try {
-            mainWindow.webContents.executeJavaScript(
+            closingWindow.webContents.executeJavaScript(
                 'try { typeof window.__exitMultiplayer === "function" && window.__exitMultiplayer(); } catch(_){}'
-            ).catch(() => {}).finally(() => {
-                setTimeout(() => {
-                    _allowClose = true;
-                    mainWindow.close();
-                }, 180);
+            ).catch((error) => {
+                console.warn('[main] Could not notify renderer before closing:', error);
+            }).finally(() => {
+                if (closingWindow.isDestroyed()) return;
+                clearTimeout(closeFallback);
+                setTimeout(finishClose, 180);
             });
-        } catch (_) {
-            setTimeout(() => {
-                _allowClose = true;
-                mainWindow.close();
-            }, 180);
+        } catch (error) {
+            clearTimeout(closeFallback);
+            console.warn('[main] Could not notify renderer before closing:', error);
+            finishClose();
         }
     });
     mainWindow.on('closed', () => {

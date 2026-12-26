@@ -100,9 +100,9 @@
         }
         .left-panel {
             position: absolute;
-            /* Колода: чуточку ЛІВІШЕ (було 356), щоб не перекривати флажки гравців (панель 330px) */
-            left: 344px;
-            top: 20%;
+            /* Колоду піднято, щоб вона не торкалася поля; горизонтальну позицію збережено */
+            left: 334px;
+            top: 16%;
             transform: translateY(-50%);
             z-index: 6;
         }
@@ -1001,7 +1001,13 @@
        (топ ≈ 9.7% ширини, боки ≈ 6.5%, низ ≈ 6%) */
     .game-menu-popup .menu-content { width: min(540px, calc(100vw - 24px)); padding: 54px 35px 33px; }
     .settings-box { width: min(460px, calc(100vw - 24px)); padding: 46px 30px 28px; }
-    #volumeModal .settings-box { width: min(400px, calc(100vw - 24px)); padding: 10px 10px 10px; }
+    #settingsModal .settings-box { width: min(520px, calc(100vw - 24px)); padding: 56px 36px 36px; aspect-ratio: 1168 / 900; }
+    #volumeModal .settings-box { width: min(760px, calc(100vw - 24px)); padding: 48px 10px 10px; aspect-ratio: 1168 / 900; }
+    #volumeModal .volume-slider-container { margin: 12px 0; }
+    #volumeModal .volume-slider-container label { font-size: 1.05em; }
+    #volumeModal .volume-slider-container input[type="range"] { height: 20px; border-radius: 10px; }
+    #volumeModal .volume-slider-container input[type="range"]::-webkit-slider-thumb { width: 32px; height: 32px; }
+    #volumeModal .volume-slider-container input[type="range"]::-moz-range-thumb { width: 32px; height: 32px; }
     .confirm-box { width: min(600px, calc(100vw - 24px)); padding: 60px 39px 36px; }
     .disconnect-box { width: min(420px, calc(100vw - 24px)); padding: 42px 27px 26px; }
     .confirm-box h3 { color: #5b2a02; }
@@ -1310,10 +1316,10 @@
        завжди = -ширина лівого стовпця. */
     .dice-bottom {
         display: grid;
-        grid-template-columns: 140px 330px;
+        grid-template-columns: 116px 330px;
         grid-template-areas: "dice area" "endTurn area";
-        width: 470px;
-        margin-left: -140px;
+        width: 446px;
+        margin-left: -116px;
         align-content: end;
         justify-items: start;
         align-items: end;
@@ -1354,33 +1360,36 @@
     .end-turn-side:disabled { filter: grayscale(0.25) brightness(0.8); }
     /* Текстурна кнопка кидка кубиків (поруч із «Завершити хід»): ті самі 164×64,
        без напису — текстура з атласа (dice-btn.png), стан синхронізується з rollBtn. */
+    /* Текстурна кнопка кидка кубиків (поряд із «Завершити хід»): без напису —
+       текстура з dice-btn.png, стан синхронізується з rollBtn. */
     .dice-side-btn {
         display: flex;
         align-items: center;
         justify-content: center;
         flex: 0 0 auto;
         /* Розмір у пропорції dice-btn.png (716×440): текстура не розтягується.
-           П.9: 140 → 116px (як і «Завершити хід»). */
+           Ширина та висота — точно як у кнопці «Завершити хід» (end-turn-side). */
         width: 116px;
         height: auto;
-        aspect-ratio: 716 / 440;
+        aspect-ratio: 717 / 442;
         grid-area: dice;
         box-sizing: border-box;
         padding: 0;
         border: 0;
         border-radius: 0;
-        background: url('../../assets/textures/7f79df78-df9b-43de-8651-9bb513e1d2b7.png') center / 100% 100% no-repeat !important;
+        background: url('../../assets/textures/buttons/dice-btn.png') center / 100% 100% no-repeat !important;
         color: transparent;
         font-size: 0;
         line-height: 0;
         text-shadow: none;
-        overflow: hidden;
         box-shadow: none;
         cursor: pointer;
+        transition: transform 0.15s ease, filter 0.15s ease, box-shadow 0.15s ease;
     }
     .dice-side-btn:hover:not(:disabled) {
+        transform: scale(1.05);
         filter: brightness(1.12) saturate(1.05);
-        box-shadow: none;
+        box-shadow: 0 0 14px rgba(243, 156, 18, 0.7);
     }
     .dice-side-btn:disabled { filter: grayscale(0.25) brightness(0.8); cursor: not-allowed; }
     .action-btns { flex-direction: row; gap: 8px; flex: 0 0 auto; }
@@ -3193,9 +3202,10 @@ function deductResources(t) {
 // Sync local resource counts to the server so server-side validation
 // (e.g. buying dev cards) uses the same numbers the player sees.
 function syncResourcesToServer() {
-    if (multiplayerClient && isMultiplayer && myPlayerId) {
-        multiplayerClient.sendGameAction('sync-resources', { resources: { ...gameState.resourceCards } });
-    }
+    // ЗАБЛОКОВАНО: клієнт не надсилає свої ресурси на сервер.
+    // Сервер сам веде авторитетний рахунок ресурсів і розсилає resources-synced.
+    // Клієнт отримує оновлені ресурси з сервера, а не диктує їх.
+    console.warn('[syncResourcesToServer] Blocked — server is authoritative for resources');
 }
 
 function generateHexRing(r) { 
@@ -5216,10 +5226,16 @@ function openTradeModal(){
         document.getElementById('tcBtn').addEventListener('click',()=>{
             if(sgr&&srr&&stt){
                 const c=stt==='4:1'?4:(stt==='3:1'?3:2);
-                gameState.resourceCards[sgr]-=c;
-                gameState.resourceCards[srr]++;
-                updateResourceCardsDisplay();
-                syncResourcesToServer();
+                if (multiplayerClient && isMultiplayer) {
+                    multiplayerClient.sendGameAction('bank-trade', {
+                        fromResource: sgr,
+                        toResource: srr
+                    });
+                } else {
+                    gameState.resourceCards[sgr]-=c;
+                    gameState.resourceCards[srr]++;
+                    updateResourceCardsDisplay();
+                }
                 modal.remove();
             }
         });
@@ -5341,7 +5357,7 @@ function placeRobber(targetHexKey) {
     // Sync in multiplayer - DON'T reset robberMode yet, wait for server confirmation
     // The server handles resource theft automatically when placing the robber
     if (multiplayerClient && isMultiplayer) {
-        multiplayerClient.sendGameAction('place-robber', { hexKey: targetHexKey, targetPlayerId: target.ownerPlayerId });
+        multiplayerClient.sendGameAction('place-robber', { hexKey: targetHexKey });
         
         // Keep robberMode and cardInProgress active until server confirms via robber-synced
         // This prevents the player from taking other actions before the server validates
@@ -5889,7 +5905,7 @@ window.__exitMultiplayer = () => {
             try {
                 const acc = JSON.parse(localStorage.getItem('playerAccount'));
                 if (acc && acc.playerId && multiplayerClient.socket) {
-                    multiplayerClient.socket.emit('presence-online', { playerId: acc.playerId, inGame: false });
+                    multiplayerClient.socket.emit('presence-online', { sessionToken: acc.sessionToken, inGame: false });
                 }
             } catch (e) { /* presence — не критично для виходу */ }
             multiplayerClient.leaveRoom();
@@ -6153,27 +6169,6 @@ function deserializeMap(serializedMap) {
         resources: new Map(Object.entries(serializedMap.resources || {})),
         numbers: new Map(Object.entries(serializedMap.numbers || {})),
         ocean: new Map(Object.entries(serializedMap.ocean || {}))
-    };
-}
-
-// Helper: серіалізує Map-поля карти у plain-об'єкти ПЕРЕД відправкою через
-// socket.io / sessionStorage. ВАЖЛИВО: socket.io НЕ зберігає Map — будь-який Map
-// перетворюється на порожній {}, тож без серіалізації клієнти отримують карту
-// без ресурсів/номерів/океану, і renderMap падає на data.ocean.get(...) ->
-// "мапа не малюється, поки не наведеш курсор". Дружні кімнати так уже роблять
-// (splash.html обгортає через Object.fromEntries), матчмейкінг — ще ні.
-function serializeMapForServer(mapData) {
-    if (!mapData) return mapData;
-    const hasMapFields = mapData.resources && typeof mapData.resources.entries === 'function';
-    if (!hasMapFields) return mapData; // уже серіалізована (plain-об'єкти)
-    return {
-        center: mapData.center,
-        ring1: mapData.ring1,
-        ring2: mapData.ring2,
-        ring3: mapData.ring3,
-        resources: Object.fromEntries(mapData.resources),
-        numbers: Object.fromEntries(mapData.numbers || []),
-        ocean: Object.fromEntries(mapData.ocean || [])
     };
 }
 
@@ -6496,6 +6491,24 @@ loadVolumeSettings();
     const _gameAudioTimer = setInterval(_gameAudioTry, 1200);
     setTimeout(_gameAudioTry, 300);
 
+function applyServerActionError(data) {
+   if (data && data.playerResources) {
+       gameState.resourceCards = { ...data.playerResources };
+       updateResourceCardsDisplay();
+   }
+   if (data && Array.isArray(data.devCardHand)) {
+       gameState.devHand = data.devCardHand;
+       updateDevHandDisplay();
+   }
+   if (data && data.robber && gameState.robber) {
+       gameState.robber.hexKey = data.robber.hexKey;
+       gameState.robber.placedBy = data.robber.placedBy;
+       gameState.robber.color = data.robber.color;
+       if (mapData && canvas) renderMap(mapData, canvas, mapHexSize);
+   }
+   showMessage((data && data.message) || 'Помилка дії');
+}
+
 function registerMultiplayerHandlers(client) {
     client.onPlayerJoined((data) => {
         console.log('Player joined:', data);
@@ -6512,6 +6525,7 @@ function registerMultiplayerHandlers(client) {
     client.onGameStarted((data) => {
         console.log('Game started with map seed:', data);
         if (data && data.mapSeed) {
+            sessionStorage.setItem('multiplayerMap', JSON.stringify(data.mapSeed));
             // applyMapToClient: десеріалізація + страховка розбійника + resize +
             // ГАРАНТОВАНИЙ рендер одразу (fallback на локальну карту, якщо seed
             // пошкоджений socket.io-серіалізацією). Замінив дубльований код нижче.
@@ -6910,6 +6924,12 @@ function registerMultiplayerHandlers(client) {
             updateResourceCardsDisplay();
         }
     });
+
+    client.onBankTradeCompleted((data) => {
+        if (!data || !RESOURCES[data.fromResource] || !RESOURCES[data.toResource]) return;
+        showMessage('🔄 Обмін ' + data.ratio + ':1 виконано: ' +
+            RESOURCES[data.fromResource].name + ' → ' + RESOURCES[data.toResource].name);
+    });
     
     // Handle Year of Plenty activation from server
     client.onPlentyActivated((data) => {
@@ -7035,7 +7055,7 @@ function registerMultiplayerHandlers(client) {
     });
     client.onActionError((data) => {
         console.log('Action error:', data);
-        showMessage(data.message || 'Помилка дії');
+        applyServerActionError(data);
     });
     client.onDiceTie((data) => {
         console.log('Dice tie:', data);
@@ -7205,10 +7225,9 @@ function registerMultiplayerHandlers(client) {
     client.onVPSynced((data) => {
         console.log('VP synced:', data);
         if (data && data.playerVP) {
-            // Store ALL players' VP for the turn order panel
             playerVPs = new Map(Object.entries(data.playerVP));
-            // Update local VP display if it's my VP
             if (data.playerId === myPlayerId && typeof data.vp === 'number') {
+                playerVPs.set(data.playerId, data.vp);
                 const ve = document.getElementById('stat-vp');
                 if (ve) ve.textContent = data.vp;
             }
@@ -7656,11 +7675,17 @@ function setupResourceCardTradeClicks() {
                     }
                     const trade = activeTrade;
                     if ((gameState.resourceCards[trade.fromResource] || 0) >= trade.ratio) {
-                        gameState.resourceCards[trade.fromResource] -= trade.ratio;
-                        gameState.resourceCards[rt] += 1;
-                        updateResourceCardsDisplay();
-                        if (typeof syncResourcesToServer === 'function') syncResourcesToServer();
-                        showMessage('🔄 Обмін ' + trade.ratio + ':1 виконано: ' + RESOURCES[trade.fromResource].name + ' → ' + RESOURCES[rt].name);
+                        if (multiplayerClient && isMultiplayer) {
+                            multiplayerClient.sendGameAction('bank-trade', {
+                                fromResource: trade.fromResource,
+                                toResource: rt
+                            });
+                        } else {
+                            gameState.resourceCards[trade.fromResource] -= trade.ratio;
+                            gameState.resourceCards[rt] += 1;
+                            updateResourceCardsDisplay();
+                            showMessage('🔄 Обмін ' + trade.ratio + ':1 виконано: ' + RESOURCES[trade.fromResource].name + ' → ' + RESOURCES[rt].name);
+                        }
                     } else {
                         showMessage('Недостатньо ресурсів!');
                     }
@@ -8082,7 +8107,7 @@ function initMultiplayer() {
             try {
                 const acc = JSON.parse(localStorage.getItem('playerAccount'));
                 if (acc && acc.playerId && mpClient.socket) {
-                    mpClient.socket.emit('presence-online', { playerId: acc.playerId, inGame: true });
+                    mpClient.socket.emit('presence-online', { sessionToken: acc.sessionToken, inGame: true });
                 }
             } catch (e) { console.warn('presence emit failed:', e); }
 
@@ -8195,40 +8220,7 @@ function setupMatchmakingGameHandlers() {
         if (matchmakingStarted) return;
         matchmakingStarted = true;
 
-        // Generate map
-        const mapData = generateMap();
-
-        // ===== ТОПОЛОГІЯ =====
-        // ВАЖЛИВО (фікс «ресурси не отримуються»): раніше тут бралась
-        // `window.gameState?.topology`, але gameState НЕ має поля topology —
-        // на сервер завжди йшла topology: null, і сервер без топології не міг
-        // знайти суміжні гекси біля поселень, тому НІХТО не отримував ресурси.
-        // Тепер топологія рахується з тієї САМОЇ карти, що летить на сервер.
-        let topologyPayload = null;
-        try {
-            const allHexes = [mapData.center, ...(mapData.ring1 || []), ...(mapData.ring2 || []), ...(mapData.ring3 || [])];
-            const topology = computeEdgesAndVertices(allHexes, 40); // 40 — для серверних перевірок не важливий
-            topologyPayload = {
-                edges: Array.from(topology.edges.entries()),
-                vertices: Array.from(topology.vertices.entries()).map(([key, val]) => [key, { pos: val.pos, hexes: val.hexes }])
-            };
-        } catch (e) {
-            console.error('[matchmaking] Помилка обчислення топології:', e);
-        }
-
-        // Серіалізуємо Map-поля ДО відправки: socket.io не вміє передавати Map
-        // (перетворює на {}), і клієнти отримували карту без ресурсів/океану.
-        const serializedMapData = serializeMapForServer(mapData);
-
-        // Send map to server
-        mpClient.socket.emit('matchmaking-start-game', {
-            roomCode: roomCode,
-            mapData: serializedMapData,
-            topology: topologyPayload
-        });
-
-        // Store map locally
-        sessionStorage.setItem('matchmakingMapSeed', JSON.stringify(serializedMapData));
+        mpClient.socket.emit('matchmaking-start-game', { roomCode });
     });
 
     // Handle matchmaking game started
@@ -8243,8 +8235,7 @@ function setupMatchmakingGameHandlers() {
             sessionStorage.setItem('matchmakingPlayers', JSON.stringify(data.players));
         }
         if (data.mapSeed) {
-            const serializedMapData = serializeMapForServer(data.mapSeed);
-            sessionStorage.setItem('matchmakingMapSeed', JSON.stringify(serializedMapData));
+            sessionStorage.setItem('matchmakingMapSeed', JSON.stringify(data.mapSeed));
         }
     });
 
@@ -8438,7 +8429,7 @@ function setupMatchmakingGameHandlers() {
     // Handle action error
     mpClient.socket.on('action-error', (data) => {
         console.log('[matchmaking] action-error:', data);
-        showMessage((data && data.message) || 'Помилка дії');
+        applyServerActionError(data);
     });
 
     // Handle regular dice rolled
@@ -8962,8 +8953,9 @@ function startDicePhase(data) {
         newBtn.style.cursor = 'not-allowed';
 
         if (multiplayerClient && isMultiplayer) {
-            console.log('Надсилання кидка на сервер');
-            multiplayerClient.rollDiceInitial(die1, die2);
+            // Просимо сервер кинути кубики — сервер сам генерує випадкові значення,
+            // клієнт не передає die1/die2 (захист від підробки результату кидка)
+            multiplayerClient.rollDiceInitial();
         } else {
             handleMyDiceRoll(total);
         }
@@ -9327,16 +9319,11 @@ function handleRegularDiceRoll() {
     hasRolledThisTurn = true;
     canPerformActions = true;
     
-    // В мультиплеєрі відправляємо на сервер — сервер розсилає всім
-    // Анімацію показуємо після отримання regular-dice-rolled від сервера
+    // В мультиплеєрі просимо сервер кинути кубики — сервер сам генерує випадкові значення,
+    // клієнт не передає die1/die2 (захист від підробки результату кидка)
+    // Анімацію і результат показуємо після отримання regular-dice-rolled від сервера
     if (multiplayerClient && isMultiplayer) {
-        console.log('[UI] Sending dice roll to server:', die1, die2);
-        multiplayerClient.rollRegularDice(die1, die2);
-        // Одразу вмикаємо режим розбійника, щоб між відправкою кидка
-        // та обробкою анімації не можна було виконати іншу дію.
-        if (total === 7) {
-            handleSevenRolled();
-        }
+        multiplayerClient.rollRegularDice();
     } else {
         // Одиночна гра — локальна анімація (3D-кубики)
         audioManager.playDiceSound();
@@ -9685,50 +9672,6 @@ document.addEventListener('click', (e) => {
         markMyGameOverStatus('✅', '#27ae60');
         
         if (multiplayerClient && isMultiplayer) {
-            // ===== NEW MAP GENERATION BY HOST ON RESTART =====
-            // If I am the host, generate a NEW map and send it to the server
-            // BEFORE the restart vote completes, so the next game uses a fresh board.
-            if (isHost) {
-                try {
-                    const newMapSeed = generateMap();
-                    const newSerializedMap = {
-                        center: newMapSeed.center,
-                        ring1: newMapSeed.ring1,
-                        ring2: newMapSeed.ring2,
-                        ring3: newMapSeed.ring3,
-                        resources: Object.fromEntries(newMapSeed.resources),
-                        numbers: Object.fromEntries(newMapSeed.numbers),
-                        ocean: Object.fromEntries(newMapSeed.ocean)
-                    };
-                    sessionStorage.setItem('multiplayerMap', JSON.stringify(newSerializedMap));
-                    
-                    // Generate topology for the new map and send it to the server
-                    const allHexes = [newMapSeed.center, ...newMapSeed.ring1, ...newMapSeed.ring2, ...newMapSeed.ring3];
-                    const newTopology = computeEdgesAndVertices(allHexes, 40);
-                    const newTopologyData = {
-                        edges: Array.from(newTopology.edges.entries()).map(([key, val]) => [key, { cx: val.cx, cy: val.cy, va: val.va, vb: val.vb }]),
-                        vertices: Array.from(newTopology.vertices.entries()).map(([key, val]) => [key, { pos: val.pos, hexes: val.hexes }])
-                    };
-                    
-                    // Send the new map and topology to the server
-                    multiplayerClient.socket.emit('store-topology', { roomCode: roomCode, topology: newTopologyData });
-                    multiplayerClient.storeMap(newSerializedMap);
-                    
-                    // Also update local mapData so the client renders the new board immediately
-                    mapData = deserializeMap(newSerializedMap);
-                    if (mapData) {
-                        resizeCanvas();
-                        const hexSize = calculateHexSize();
-                        mapHexSize = hexSize;
-                        renderMap(mapData, canvas, hexSize);
-                    }
-                    console.log('[Restart] Host generated and sent new map to server');
-                } catch (err) {
-                    console.error('[Restart] Failed to generate new map:', err);
-                }
-            }
-            
-            // Send the restart vote AFTER the host has already pushed the new map/topology
             multiplayerClient.voteRestart();
         }
         return;
@@ -9800,10 +9743,9 @@ document.addEventListener('click', (e) => {
 // ===== VICTORY POINTS SYNC =====
 // Sync my victory points to server after any VP change
 function syncMyVP() {
-    if (multiplayerClient && isMultiplayer && myPlayerId) {
-        const vp = computeVictoryPoints();
-        multiplayerClient.syncVP(vp);
-    }
+    // ЗАБЛОКОВАНО: клієнт не надсилає свої ОП на сервер.
+    // Сервер сам рахує ОП і розсилає vp-synced всім гравцям.
+    console.warn('[syncMyVP] Blocked — server calculates VP authoritatively');
 }
 
 // Override updateBuildStats to also sync VP in multiplayer

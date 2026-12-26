@@ -26,6 +26,26 @@ class MultiplayerClient {
         console.log(`[MULTIPLAYER EMIT] ${event}:`, data);
     }
 
+    _storeRejoinCredential(data) {
+        if (!data || typeof data.roomCode !== 'string' || typeof data.token !== 'string') return;
+        try {
+            sessionStorage.setItem('multiplayerRejoinRoomCode', data.roomCode);
+            sessionStorage.setItem('multiplayerRejoinToken', data.token);
+        } catch (error) {
+            console.warn('Could not store multiplayer rejoin credential:', error);
+        }
+    }
+
+    _getRejoinToken(roomCode) {
+        try {
+            if (sessionStorage.getItem('multiplayerRejoinRoomCode') !== roomCode) return null;
+            return sessionStorage.getItem('multiplayerRejoinToken');
+        } catch (error) {
+            console.warn('Could not read multiplayer rejoin credential:', error);
+            return null;
+        }
+    }
+
     // Connect to server
     connect(serverUrl = 'http://localhost:3000') {
         if (typeof io === 'undefined') {
@@ -50,6 +70,7 @@ class MultiplayerClient {
             upgrade: true,
             allowUpgrade: true
         });
+        this.socket.on('rejoin-credential', (data) => this._storeRejoinCredential(data));
 
         return new Promise((resolve, reject) => {
             let initialConnection = true;
@@ -91,17 +112,10 @@ class MultiplayerClient {
                 // If this is a reconnection (not initial), request game state sync
                 if (!initialConnection && this.roomCode) {
                     console.log('[Reconnect] Requesting game state sync after reconnection');
-                    let oldPlayerId = null;
-                    try {
-                        oldPlayerId = sessionStorage.getItem('multiplayerPlayerId');
-                    } catch (e) {}
                     this.socket.emit('request-game-state', {
                         roomCode: this.roomCode,
-                        oldPlayerId: oldPlayerId
+                        rejoinToken: this._getRejoinToken(this.roomCode)
                     });
-                    // The server maps the existing player entry onto THIS socket id.
-                    // Keep the stored id in sync so future rejoins find the same
-                    // player entry instead of creating a duplicate.
                     try {
                         sessionStorage.setItem('multiplayerPlayerId', this.socket.id);
                     } catch (e) {}
@@ -167,6 +181,7 @@ class MultiplayerClient {
             const onRoomCreated = (data) => {
                 this.roomCode = data.roomCode;
                 this.players = data.players;
+                this._storeRejoinCredential({ roomCode: data.roomCode, token: data.rejoinToken });
                 this.socket.off('room-created', onRoomCreated);
                 this.socket.off('create-room-error', onCreateRoomError);
                 resolve(data);
@@ -194,6 +209,7 @@ class MultiplayerClient {
 
             const onRoomJoined = (data) => {
                 this.players = data.players;
+                this._storeRejoinCredential({ roomCode: this.roomCode, token: data.rejoinToken });
                 this.socket.off('room-joined', onRoomJoined);
                 this.socket.off('join-error', onJoinError);
                 resolve(data);
@@ -229,34 +245,17 @@ class MultiplayerClient {
         this.socket.emit('start-game', { roomCode: this.roomCode });
     }
 
-    // Store map state (host sends map to server)
-    storeMap(mapData) {
-        if (!this.isHost) return;
-        this._logEmit('store-map', { roomCode: this.roomCode, hasMapData: !!mapData });
-        this.socket.emit('store-map', { roomCode: this.roomCode, mapData });
-    }
-
     // Rejoin room after page navigation (when game starts)
     rejoinRoom(roomCode, isHost, playerName) {
         this.roomCode = roomCode;
         this.isHost = isHost;
-        // Ім'я гравця потрібне серверу як fallback, щоб знайти ТОЙ САМИЙ запис
-        // гравця і не створити дублікат, якщо старий id уже загубився.
         if (playerName) this.playerName = playerName;
-        let oldPlayerId = null;
-        try {
-            oldPlayerId = sessionStorage.getItem('multiplayerPlayerId');
-        } catch (error) {
-            console.warn('РќРµ РІРґР°Р»РѕСЃСЏ РїСЂРѕС‡РёС‚Р°С‚Рё multiplayerPlayerId:', error);
-        }
-        console.log('[MultiplayerClient] rejoinRoom', { roomCode, isHost, oldPlayerId, socketId: this.socket?.id });
-        this._logEmit('rejoin-room', { roomCode, isHost, oldPlayerId });
-        this.socket.emit('rejoin-room', { roomCode, isHost, oldPlayerId, playerName: this.playerName });
+        console.log('[MultiplayerClient] rejoinRoom', { roomCode, isHost, socketId: this.socket?.id });
+        const rejoinToken = this._getRejoinToken(roomCode);
+        this._logEmit('rejoin-room', { roomCode, hasCredential: !!rejoinToken });
+        this.socket.emit('rejoin-room', { roomCode, rejoinToken });
 
-        // The server maps the existing player entry onto THIS socket id
-        // (or creates a new entry with it). Store the current socket id as our
-        // canonical player id so the NEXT rejoin (e.g., returning to the room
-        // lobby after a game) finds the same entry instead of duplicating it.
+        // Retain the current ID for compatibility with existing renderer state.
         try {
             sessionStorage.setItem('multiplayerPlayerId', this.socket.id);
         } catch (e) {}
@@ -264,9 +263,9 @@ class MultiplayerClient {
         // Fallback: request full game state in case any phase events were emitted
         // before the client rejoined and missed them. Server will emit 'game-state-sync'.
         try {
-            console.log('[MultiplayerClient] request-game-state', { roomCode, socketId: this.socket?.id, oldPlayerId });
-            this._logEmit('request-game-state', { roomCode, oldPlayerId });
-            this.socket.emit('request-game-state', { roomCode, oldPlayerId });
+            console.log('[MultiplayerClient] request-game-state', { roomCode, socketId: this.socket?.id });
+            this._logEmit('request-game-state', { roomCode });
+            this.socket.emit('request-game-state', { roomCode });
         } catch (e) {
             console.warn('[MultiplayerClient] request-game-state failed', e);
         }
@@ -277,8 +276,8 @@ class MultiplayerClient {
         setTimeout(() => {
             if (this.socket && this.roomCode) {
                 console.log('[MultiplayerClient] delayed request-game-state (fallback)', { roomCode, socketId: this.socket?.id });
-                this._logEmit('request-game-state (delayed)', { roomCode, oldPlayerId });
-                this.socket.emit('request-game-state', { roomCode, oldPlayerId });
+                this._logEmit('request-game-state (delayed)', { roomCode });
+                this.socket.emit('request-game-state', { roomCode });
             }
         }, 2000);
     }
@@ -303,14 +302,13 @@ class MultiplayerClient {
         });
     }
 
-    // Roll dice during initial phase
-    rollDiceInitial(die1, die2) {
-        this._logEmit('dice-roll', { roomCode: this.roomCode, playerId: this.socket.id, die1, die2 });
+    // Roll dice during initial phase — сервер сам генерує випадкові значення,
+    // клієнт лише просить кинути (захист від підробки результату кидка)
+    rollDiceInitial() {
+        this._logEmit('dice-roll', { roomCode: this.roomCode, playerId: this.socket.id });
         this.socket.emit('dice-roll', {
             roomCode: this.roomCode,
-            playerId: this.socket.id,
-            die1,
-            die2
+            playerId: this.socket.id
         });
     }
 
@@ -493,6 +491,10 @@ class MultiplayerClient {
         this._safeOn('resources-synced', callback);
     }
 
+    onBankTradeCompleted(callback) {
+        this._safeOn('bank-trade-completed', callback);
+    }
+
     // Handle dev cards sync (for reconnection)
     onSyncDevCards(callback) {
         this._safeOn('sync-dev-cards', callback);
@@ -565,24 +567,20 @@ class MultiplayerClient {
     // Request game state sync from server
     requestGameStateSync() {
         if (this.socket && this.roomCode) {
-            this._logEmit('request-game-state', { roomCode: this.roomCode, playerId: this.socket.id });
-            this.socket.emit('request-game-state', {
-                roomCode: this.roomCode,
-                playerId: this.socket.id
-            });
+            this._logEmit('request-game-state', { roomCode: this.roomCode });
+            this.socket.emit('request-game-state', { roomCode: this.roomCode });
         }
     }
 
     // ===== REGULAR TURN EMITTERS =====
 
-    // Roll dice during regular turn (2 dice)
-    rollRegularDice(die1, die2) {
-        this._logEmit('regular-dice-roll', { roomCode: this.roomCode, playerId: this.socket.id, die1, die2 });
+    // Roll dice during regular turn (2 dice) — сервер сам генерує випадкові значення,
+    // клієнт лише просить кинути (захист від підробки кубиків)
+    rollRegularDice() {
+        this._logEmit('regular-dice-roll', { roomCode: this.roomCode, playerId: this.socket.id });
         this.socket.emit('regular-dice-roll', {
             roomCode: this.roomCode,
-            playerId: this.socket.id,
-            die1,
-            die2
+            playerId: this.socket.id
         });
     }
 

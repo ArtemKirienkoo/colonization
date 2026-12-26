@@ -153,15 +153,15 @@
             width: fit-content; /* не розтягуємо камінь — розмір по контенту */
             margin-left: auto;
             margin-right: auto;
-            padding: 18px 48px;
-            font-size: 1.15em;
+            padding: 21px 54px;
+            font-size: 1.25em;
             border: none;
             border-radius: 0;
             cursor: pointer;
             font-weight: 700;
             letter-spacing: 1px;
             transition: all 0.25s;
-            min-width: 250px;
+            min-width: 290px;
             color: #f7f0dc;
             text-shadow: 1px 2px 4px rgba(0,0,0,0.95), 0 0 10px rgba(0,0,0,0.5);
             /* Єдина нова кнопка для головного меню. */
@@ -485,10 +485,9 @@
         /* п.6 (нове): вікно лобі кімнат ширше (860px) — пошук, дві кнопки,
            список і «Назад» влізають у пергамент, інпут не заходить за рамку. */
         #multiplayerLobbyModal .settings-box { width: min(860px, calc(100vw - 24px)); padding: 92px 56px 66px; }
-        /* Гучність: вікно ширше за базове — 720px (як вибір режиму гри). Три
-           повзунки з підписами, «Назад» і заголовок у вужчому боксі тіснилися,
-           а сама розмітка гучності тепер легше читається. Висота = 720 / 1.551. */
-        #volumeModal .settings-box { width: min(400px, calc(100vw - 24px)); padding: 10px 10px 10px; }
+        #settingsModal .settings-box { width: min(520px, calc(100vw - 24px)); padding: 56px 36px 36px; }
+        /* Більша текстура і верхній відступ тримають заголовок нижче верхньої прикраси. */
+        #volumeModal .settings-box { width: min(760px, calc(100vw - 24px)); padding: 48px 10px 10px; }
         #volumeModal .volume-slider-container { margin: 12px 0; }
         #volumeModal .volume-slider-container label { font-size: 1.05em; }
         #volumeModal .volume-slider-container input[type="range"] { width: 88%; max-width: 460px; height: 20px; border-radius: 10px; }
@@ -2197,6 +2196,16 @@
                     console.log('Кімната закрита:', data.message || 'Хозяїн вийшов');
                 });
 
+function escapeRoomName(value) {
+    return String(value || '').replace(/[&<>"']/g, character => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    })[character]);
+}
+
 // Auto-refresh rooms list when it changes
                 mpClient.onRoomsList((rooms) => {
                     console.log('Rooms list updated:', rooms);
@@ -2214,7 +2223,7 @@
                                 
                                 return `
                                 <div class="room-item" data-code="${room.code}" data-status="${room.status || 'waiting'}" style="padding: 10px; background: rgba(255,255,255,${isInGame ? '0.03' : '0.05'}); border-radius: 6px; margin-bottom: 8px; cursor: ${isInGame ? 'not-allowed' : 'pointer'}; border: 1px solid ${isInGame ? 'rgba(231,76,60,0.3)' : 'rgba(243,156,18,0.2)'}; opacity: ${opacity};">
-                                    <div style="font-weight: bold; color: ${isInGame ? '#666' : '#f39c12'};">${room.name}</div>
+                                    <div style="font-weight: bold; color: ${isInGame ? '#666' : '#f39c12'};">${escapeRoomName(room.name)}</div>
                                     <div style="font-size: 0.85em; color: #aaa;">Гравці: ${room.players}/${room.maxPlayers}</div>
                                     <div style="font-size: 0.75em; color: ${statusColor}; margin-top: 2px;">● ${statusText}</div>
                                 </div>
@@ -2276,6 +2285,10 @@
 
                 matchmakingRoomCode = data.roomCode;
                 matchmakingPlayerColor = data.yourColor;
+                if (data.rejoinToken) {
+                    sessionStorage.setItem('multiplayerRejoinRoomCode', data.roomCode);
+                    sessionStorage.setItem('multiplayerRejoinToken', data.rejoinToken);
+                }
 
                 // Hide search modal, show found modal
                 document.getElementById('matchmakingModal').style.display = 'none';
@@ -2370,7 +2383,7 @@
                         
                         return `
                         <div class="room-item" data-code="${room.code}" data-status="${room.status || 'waiting'}" style="padding: 10px; background: rgba(255,255,255,${isInGame ? '0.03' : '0.05'}); border-radius: 6px; margin-bottom: 8px; cursor: ${isInGame ? 'not-allowed' : 'pointer'}; border: 1px solid ${isInGame ? 'rgba(231,76,60,0.3)' : 'rgba(243,156,18,0.2)'}; opacity: ${opacity};">
-                            <div style="font-weight: bold; color: ${isInGame ? '#666' : '#f39c12'};">${room.name}</div>
+                            <div style="font-weight: bold; color: ${isInGame ? '#666' : '#f39c12'};">${escapeRoomName(room.name)}</div>
                             <div style="font-size: 0.85em; color: #aaa;">Гравці: ${room.players}/${room.maxPlayers}</div>
                             <div style="font-size: 0.75em; color: ${statusColor}; margin-top: 2px;">● ${statusText}</div>
                         </div>
@@ -2748,8 +2761,7 @@
             applyAvatarToEl(document.querySelector('#profileBtn .profile-avatar'));
             applyAvatarToEl(document.querySelector('#profileModal .profile-avatar'));
         }
-        // Розкладка сітки вибору іконки: кружечки = min(клітинка по ширині, клітинка по висоті),
-        // тому сітка 5×4 завжди вписана у пергамент вікна (і не залазить на рамку).
+        // Іконки трохи менші за клітинки сітки, щоб між ними залишався більший відступ.
         const AVATAR_COLS = 5;
         const AVATAR_ROWS = 4;
         function layoutAvatarGrid() {
@@ -2762,7 +2774,7 @@
             const w = grid.clientWidth, h = grid.clientHeight;
             if (!w || !h) return;
             const d = Math.floor(Math.min((w - (AVATAR_COLS - 1) * gapX) / AVATAR_COLS,
-                                         (h - (AVATAR_ROWS - 1) * gapY) / AVATAR_ROWS));
+                                         (h - (AVATAR_ROWS - 1) * gapY) / AVATAR_ROWS) * 0.9);
             grid.style.setProperty('--avatar-d', Math.max(32, d) + 'px');
         }
         window.addEventListener('resize', layoutAvatarGrid);
@@ -2829,9 +2841,22 @@
             authSocket.on('connect', () => {
                 const acc = getAccount();
                 if (acc && acc.playerId) {
-                    authSocket.emit('presence-online', { playerId: acc.playerId });
+                    authSocket.emit('presence-online', { sessionToken: acc.sessionToken });
                     refreshRequestsCount();
                 }
+            });
+            // Push-повідомлення від сервера про зміни у списку друзів (оновлюємо список одразу для обох сторін)
+            authSocket.on('friends-accepted', async (data) => {
+                console.log('[friends] Accepted push:', data);
+                try { await loadFriendsList(); await refreshRequestsCount(); } catch (_) {}
+            });
+            authSocket.on('friends-declined', async (data) => {
+                console.log('[friends] Declined push:', data);
+                try { await loadFriendsList(); await refreshRequestsCount(); } catch (_) {}
+            });
+            authSocket.on('friends-removed', async (data) => {
+                console.log('[friends] Removed push:', data);
+                try { await loadFriendsList(); await refreshRequestsCount(); } catch (_) {}
             });
             return authSocket;
         }
@@ -2864,13 +2889,17 @@
             }
             return new Promise((resolve) => {
                 const resultEvent = event + '-result';
+                const account = getAccount();
+                const requestPayload = account && account.sessionToken
+                    ? Object.assign({}, payload, { sessionToken: account.sessionToken })
+                    : payload;
                 const handler = (data) => { s.off(resultEvent, handler); clearTimeout(t); resolve(data); };
                 const t = setTimeout(() => {
                     s.off(resultEvent, handler);
                     resolve({ success: false, error: 'Сервер не відповідає. Спробуйте ще раз.' });
                 }, 20000);
                 s.on(resultEvent, handler);
-                s.emit(event, payload);
+                s.emit(event, requestPayload);
             });
         }
 
@@ -2951,7 +2980,7 @@
             try {
                 const res = await authRequest('auth-register', { login, password, nick: login, email: emailRaw || undefined });
                 if (res.success) {
-                    setAccount({ playerId: res.playerId, nick: res.nick, login: res.login || res.nick, cups: (typeof res.cups === 'number') ? res.cups : 0, email: res.email || '' });
+                    setAccount({ playerId: res.playerId, nick: res.nick, login: res.login || res.nick, cups: (typeof res.cups === 'number') ? res.cups : 0, email: res.email || '', sessionToken: res.sessionToken });
                     document.getElementById('registerModal').style.display = 'none';
                     updateProfileUI('✅ Акаунт створено! Нік можно змінити.');
                     document.getElementById('profileModal').style.display = 'flex';
@@ -2995,7 +3024,7 @@
             try {
                 const res = await authRequest('auth-login', { login, password, nick: login });
                 if (res.success) {
-                    setAccount({ playerId: res.playerId, nick: res.nick, login: res.login || res.nick, cups: (typeof res.cups === 'number') ? res.cups : 0, email: res.email || '' });
+                    setAccount({ playerId: res.playerId, nick: res.nick, login: res.login || res.nick, cups: (typeof res.cups === 'number') ? res.cups : 0, email: res.email || '', sessionToken: res.sessionToken });
                     document.getElementById('loginModal').style.display = 'none';
                     updateProfileUI('✅ Ви увійшли в акаунт');
                     document.getElementById('profileModal').style.display = 'flex';
@@ -3043,7 +3072,7 @@
                     // Зареєстрований гравець: змінюємо нік на сервері
                     const res = await authRequest('auth-change-nick', { playerId: acc.playerId, newNick });
                     if (res.success) {
-                        setAccount({ playerId: acc.playerId, nick: newNick, login: acc.login, cups: (typeof acc.cups === 'number') ? acc.cups : 0, email: acc.email || '' });
+                        setAccount({ playerId: acc.playerId, nick: newNick, login: acc.login, cups: (typeof acc.cups === 'number') ? acc.cups : 0, email: acc.email || '', sessionToken: acc.sessionToken });
                         updateProfileUI('✅ Нік змінено!');
                         document.getElementById('editNickModal').style.display = 'none';
                     } else {
@@ -3563,7 +3592,7 @@
             const acc = getAccount();
             if (!acc || !acc.playerId) return;
             try {
-                const res = await authRequest('auth-validate', { playerId: acc.playerId, nick: acc.login || acc.nick });
+                const res = await authRequest('auth-validate', {});
                 // Скидаємо кеш ТІЛЬКИ якщо сервер явно відповів, що акаунт не існує.
                 // Таймаут/помилка мережі (res.valid === undefined) не розлогують гравця.
                 if (res.valid === false) {
@@ -3576,7 +3605,8 @@
                         nick: res.nick,
                         login: res.login || acc.login,
                         cups: (typeof res.cups === 'number') ? res.cups : (acc.cups ?? 0),
-                        email: (res.email !== undefined) ? res.email : (acc.email || '')
+                        email: (res.email !== undefined) ? res.email : (acc.email || ''),
+                        sessionToken: acc.sessionToken
                     });
                     updateProfileUI();
                 }
@@ -3624,35 +3654,6 @@
         // Room Created handlers
         document.getElementById('startGameBtn').addEventListener('click', () => {
             audioManager.playClickSound();
-            // Generate and send map to server before starting game
-            // ===== ВСТАВИТИ ЦЕ =====
-            const mapSeed = generateMap();
-            const serializedMap = {
-                center: mapSeed.center,
-                ring1: mapSeed.ring1,
-                ring2: mapSeed.ring2,
-                ring3: mapSeed.ring3,
-                resources: Object.fromEntries(mapSeed.resources),
-                numbers: Object.fromEntries(mapSeed.numbers),
-                ocean: Object.fromEntries(mapSeed.ocean)
-            };
-            sessionStorage.setItem('multiplayerMap', JSON.stringify(serializedMap));
-
-            // 1. Генеруємо топологію (структуру ребер і вершин) для сервера
-            const allHexes = [mapSeed.center, ...mapSeed.ring1, ...mapSeed.ring2, ...mapSeed.ring3];
-            const topology = computeEdgesAndVertices(allHexes, 40); // 40 - розмір гекса, для перевірок не важливий
-
-            // 2. Серіалізуємо (перетворюємо Map у масиви, бо JSON не вміє в Map)
-            const topologyData = {
-                edges: Array.from(topology.edges.entries()).map(([key, val]) => [key, { cx: val.cx, cy: val.cy, va: val.va, vb: val.vb }]),
-                vertices: Array.from(topology.vertices.entries()).map(([key, val]) => [key, { pos: val.pos, hexes: val.hexes }])
-            };
-
-            // 3. Відправляємо топологію на сервер ДО старту гри
-            mpClient.socket.emit('store-topology', { roomCode: currentRoomCode, topology: topologyData });
-
-            // 4. Відправляємо карту і запускаємо гру (як і було)
-            mpClient.storeMap(serializedMap);
             mpClient.startGame();
 
             document.getElementById('loading').classList.add('active');
@@ -4198,25 +4199,6 @@
                                 '<button id="startGameBtn" class="mode-btn" style="border-color: #6b8e4e; box-shadow: inset 0 2px 4px rgba(255,255,255,0.28), inset 0 -4px 8px rgba(0,0,0,0.45), 0 8px 22px rgba(90,130,60,0.5);">Почати гру</button>';
                             document.getElementById('startGameBtn').addEventListener('click', () => {
                                 audioManager.playClickSound();
-                                const mapSeed = generateMap();
-                                const serializedMap = {
-                                    center: mapSeed.center,
-                                    ring1: mapSeed.ring1,
-                                    ring2: mapSeed.ring2,
-                                    ring3: mapSeed.ring3,
-                                    resources: Object.fromEntries(mapSeed.resources),
-                                    numbers: Object.fromEntries(mapSeed.numbers),
-                                    ocean: Object.fromEntries(mapSeed.ocean)
-                                };
-                                sessionStorage.setItem('multiplayerMap', JSON.stringify(serializedMap));
-                                const allHexes = [mapSeed.center, ...mapSeed.ring1, ...mapSeed.ring2, ...mapSeed.ring3];
-                                const topology = computeEdgesAndVertices(allHexes, 40);
-                                const topologyData = {
-                                    edges: Array.from(topology.edges.entries()).map(([key, val]) => [key, { cx: val.cx, cy: val.cy, va: val.va, vb: val.vb }]),
-                                    vertices: Array.from(topology.vertices.entries()).map(([key, val]) => [key, { pos: val.pos, hexes: val.hexes }])
-                                };
-                                mpClient.socket.emit('store-topology', { roomCode: currentRoomCode, topology: topologyData });
-                                mpClient.storeMap(serializedMap);
                                 mpClient.startGame();
                                 document.getElementById('loading').classList.add('active');
                                 setTimeout(() => {
