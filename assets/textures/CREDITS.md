@@ -249,8 +249,11 @@ flood-fill темних пікселів від прозорих країв + е
 «Вибір іконки»), `avatarBgStyle()` (іконка у списку кімнати), `getAvatarIndex()` /
 `setAvatarIndex()` (ключ `localStorage.avatarIcon`), `applyAvatarEverywhere()` (бейдж і
 вікно профілю); `src/ui/index.html` — аватар над флажком гравця в порядку ходу;
-`src/main/server-unified.js` — валідація `avatar` 0…19 (create-room, join-room,
-join-matchmaking і повторна постановка у чергу).
+`src/main/server/rooms/handlers/create-room-handler.js:44` і
+`src/main/server/rooms/handlers/join-room-handler.js:46`,
+`src/main/server/matchmaking/handlers/queue-handlers.js:35` та
+`src/main/server/matchmaking/handlers/new-opponent-handler.js:33` — валідація
+`avatar` 0…19 (create-room, join-room, join-matchmaking і повторна постановка у чергу).
 
 > Раніше іконок було 9 (спрайт 3×3) — 27.09.2026 набір замінено на 20 (додано `icon-9`…`icon-19`).
 

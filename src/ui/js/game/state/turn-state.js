@@ -1,0 +1,11 @@
+let isMyTurn = false;
+;
+let hasRolledThisTurn = false;
+;
+let canPerformActions = false;
+;
+let turnOrder = [];
+;
+let currentTurnPlayerId = null;
+;
+let waitingDotsTimer = null;

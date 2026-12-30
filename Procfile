@@ -1,1 +1,1 @@
-web: CLOUD=true node src/main/server-unified.js
+web: CLOUD=true node src/main/server/index.js

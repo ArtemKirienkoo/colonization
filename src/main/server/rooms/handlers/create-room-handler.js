@@ -1,0 +1,67 @@
+function registerCreateRoomHandler(socket, dependencies) {
+    const { createRejoinToken, createRoomState, createServerTopology, generateServerMap, generateUniqueRoomCode, getRoomsList, io, isAllowedPlayerColor, isValidMaxPlayers, normalizeDisplayName, rooms } = dependencies;
+
+socket.on('create-room', (data = {}) => {
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+            socket.emit('create-room-error', { message: 'Невірні параметри кімнати.' });
+            return;
+        }
+        let { roomName, playerName, maxPlayers, color, avatar } = data;
+        if (!isValidMaxPlayers(maxPlayers)) {
+            socket.emit('create-room-error', { message: 'Кількість гравців має бути від 2 до 4.' });
+            return;
+        }
+        if (color !== undefined && !isAllowedPlayerColor(color)) {
+            socket.emit('create-room-error', { message: 'Невірний колір гравця.' });
+            return;
+        }
+        roomName = normalizeDisplayName(roomName, 'Кімната', 40);
+        playerName = normalizeDisplayName(playerName, 'Гравець', 32);
+        const existingRoom = Array.from(rooms.values()).find(room =>
+            room.name.toLowerCase() === roomName.toLowerCase()
+        );
+
+        if (existingRoom) {
+            socket.emit('create-room-error', {
+                message: 'Кімната з такою назвою вже існує!'
+            });
+            return;
+        }
+
+        const roomCode = generateUniqueRoomCode(rooms);
+        const defaultColors = ['red', 'blue', 'yellow', 'green'];
+
+        const room = createRoomState({
+            code: roomCode,
+            name: roomName,
+            host: socket.id,
+            maxPlayers,
+            players: [{
+                id: socket.id,
+                name: playerName,
+                isHost: true,
+                color: color || defaultColors[0],
+                avatar: (Number.isInteger(avatar) && avatar >= 0 && avatar <= 19) ? avatar : 0
+            }],
+            gameState: generateServerMap(),
+            status: 'waiting'
+        });
+        room.topology = createServerTopology(room.gameState);
+        room.rejoinTokens.set(socket.id, createRejoinToken());
+
+        rooms.set(roomCode, room);
+        socket.join(roomCode);
+
+        socket.emit('room-created', {
+            roomCode,
+            roomName: room.name,
+            maxPlayers: room.maxPlayers,
+            players: room.players,
+            rejoinToken: room.rejoinTokens.get(socket.id)
+        });
+
+        io.emit('rooms-list', getRoomsList());
+    });
+}
+
+module.exports = { registerCreateRoomHandler };
