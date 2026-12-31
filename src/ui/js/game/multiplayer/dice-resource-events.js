@@ -1,9 +1,14 @@
 function registerDiceResourceHandlers(client) {
     client.onRegularDiceRolled((data) => {
         console.log('Regular dice rolled:', data);
+        // Знімаємо стан ресурсів ДО кидка: пізніше дельта рахується саме від нього,
+        // щоб вікно «Отримано ресурси!» не губилось через resources-synced.
+        preRollResources = { ...gameState.resourceCards };
+        diceAnimDone = false;
         const d1 = document.getElementById('die1');
         const d2 = document.getElementById('die2');
         const onRollShown = () => {
+            diceAnimDone = true;
             // При сумі 7 сервер чекає place-robber і блокує всі дії.
             // У мультиплеєрі раніше ніхто не вмикав robberMode — через це
             // розбійника не можна було поставити і хід зависав.
@@ -30,7 +35,8 @@ function registerDiceResourceHandlers(client) {
         console.log('Collect resources (deferred until dice animation ends):', data);
         pendingResourceCollection = data;
         if (pendingResourceTimer) clearTimeout(pendingResourceTimer);
-        pendingResourceTimer = setTimeout(flushPendingResourceCollection, 2500);
+        // Якщо анімація кубиків уже закінчилась — показуємо майже одразу.
+        pendingResourceTimer = setTimeout(flushPendingResourceCollection, diceAnimDone ? 120 : 2500);
     });
     client.onResourceStolen((data) => {
         console.log('Resource stolen:', data);

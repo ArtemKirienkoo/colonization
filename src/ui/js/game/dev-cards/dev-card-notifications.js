@@ -4,7 +4,7 @@ function showResourceNotification(collected){
     updateResourceCardsDisplay();
     updateDevHandDisplay();
     const n=document.createElement('div');
-    n.style.cssText='position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(26,26,46,0.95);border:2px solid #f39c12;border-radius:12px;padding:18px 25px;color:#fff;font-family:\'Segoe UI\',Tahoma,Geneva,Verdana,sans-serif;font-size:1em;z-index:1000;box-shadow:0 0 30px rgba(243,156,18,0.5);text-align:center;';
+    n.style.cssText='position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(26,26,46,0.95);border:2px solid #f39c12;border-radius:12px;padding:18px 25px;color:#fff;font-family:\'Segoe UI\',Tahoma,Geneva,Verdana,sans-serif;font-size:1em;z-index:4000;pointer-events:none;box-shadow:0 0 30px rgba(243,156,18,0.5);text-align:center;';
     let c='<div style="color:#f1c40f;margin-bottom:8px;font-weight:bold;">🎉 Отримано ресурси!</div><div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">';
         const g={};
         for(const i of collected){

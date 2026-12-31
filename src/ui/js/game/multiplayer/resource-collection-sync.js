@@ -9,11 +9,15 @@ function flushPendingResourceCollection() {
 
     let collected = [];
     const hasServerUpdates = data.resourceUpdates != null;
+    const baseline = preRollResources || gameState.resourceCards;
     if (hasServerUpdates && Object.keys(data.resourceUpdates).length > 0) {
         for (const [playerId, resources] of Object.entries(data.resourceUpdates)) {
             if (playerId === myPlayerId) {
                 for (const [res, newCount] of Object.entries(resources)) {
-                    const oldCount = gameState.resourceCards[res] || 0;
+                    // Рахуємо дельту від ЗНІМКА до кидка, а не від поточного
+                    // gameState.resourceCards: синхронізація ресурсів могла вже
+                    // оновити картки, і тоді вікно «Отримано ресурси!» не з'являлось.
+                    const oldCount = baseline[res] || 0;
                     const gained = newCount - oldCount;
                     if (gained > 0) {
                         for (let i = 0; i < gained; i++) {
@@ -27,6 +31,8 @@ function flushPendingResourceCollection() {
     } else if (!hasServerUpdates) {
         collected = collectResources(data.diceTotal);
     }
+
+    preRollResources = null;
 
     if (pendingServerResources && pendingServerResources[myPlayerId]) {
         gameState.resourceCards = { ...pendingServerResources[myPlayerId] };

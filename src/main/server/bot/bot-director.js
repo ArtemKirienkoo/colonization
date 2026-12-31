@@ -72,7 +72,7 @@ function createBotDirector({ rooms, registerHandlers }) {
             console.error('[bot-director] failed to register handlers for', room.code, err);
             return null;
         }
-        const rt = { socket, botId, nextAt: Date.now() + 1400, sig: null, actions: 0, stuckUntil: 0, lastPhase: room.gamePhase, initialBuildHoldUntil: 0 };
+        const rt = { socket, botId, nextAt: Date.now() + 1400, sig: null, actions: 0, stuckUntil: 0, lastPhase: room.gamePhase, initialBuildHoldUntil: 0, diceAnimUntil: 0 };
         runtime.set(room.code, rt);
         return rt;
     }
@@ -100,7 +100,7 @@ function createBotDirector({ rooms, registerHandlers }) {
             // Прибираємо рантайми видалених кімнат
             if (!rooms.has(code)) { runtime.delete(code); continue; }
 
-            if (now < (rt.stuckUntil || 0) || now < rt.nextAt) continue;
+            if (now < (rt.stuckUntil || 0) || now < rt.nextAt || now < (rt.diceAnimUntil || 0)) continue;
 
             // Клієнт тримає вікно початкових кубиків із 5-секундним відліком
             // після initial-build-start. Не будуємо раніше, ніж воно закриється,
@@ -146,8 +146,14 @@ function createBotDirector({ rooms, registerHandlers }) {
             } catch (err) {
                 console.error('[bot-director] dispatch error', action.event, err && err.message);
             }
+            // Після кидка кубиків даємо гравцю дочекатись 3D-анімації (до ~3 с)
+            // та вікна отриманих ресурсів, перш ніж бот почне дію/передасть хід.
+            if (action.event === 'regular-dice-roll') {
+                rt.diceAnimUntil = now + 3200;
+                rt.nextAt = Math.max(rt.nextAt, rt.diceAnimUntil);
+            }
             // Людський темп: 650–1300 мс між діями, щоб гравець усе бачив.
-            rt.nextAt = now + 650 + Math.random() * 650;
+            rt.nextAt = Math.max(rt.nextAt, now + 650 + Math.random() * 650);
         }
 
         // Очищення рантаймів для кімнат, яких уже немає

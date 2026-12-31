@@ -40,4 +40,8 @@ let pendingResourceTimer = null;
 ;
 let pendingServerResources = null;
 ;
+let preRollResources = null;
+;
+let diceAnimDone = false;
+;
 let diceCloseTimer = null;

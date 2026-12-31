@@ -3,7 +3,7 @@ mpClient.socket.on('collect-resources', (data) => {
         console.log('[matchmaking] collect-resources:', data);
         pendingResourceCollection = data;
         if (pendingResourceTimer) clearTimeout(pendingResourceTimer);
-        pendingResourceTimer = setTimeout(flushPendingResourceCollection, 2500);
+        pendingResourceTimer = setTimeout(flushPendingResourceCollection, diceAnimDone ? 120 : 2500);
     });
 ;
 mpClient.socket.on('resources-synced', (data) => {
