@@ -46,26 +46,49 @@ socket.on('create-room', (data = {}) => {
             return;
         }
 
+        const withBot = data.withBot === true;
+        const effectiveMaxPlayers = withBot ? 2 : maxPlayers;
         const roomCode = generateUniqueRoomCode(rooms);
         const defaultColors = ['red', 'blue', 'yellow', 'green'];
+        const hostColor = color || defaultColors[0];
+
+        const players = [{
+            id: socket.id,
+            name: playerName,
+            isHost: true,
+            color: hostColor,
+            avatar: (Number.isInteger(avatar) && avatar >= 0 && avatar <= 19) ? avatar : 0
+        }];
+
+        let botPlayerId = null;
+        if (withBot) {
+            botPlayerId = 'bot_' + roomCode;
+            const botColor = defaultColors.find(c => c !== hostColor) || 'blue';
+            players.push({
+                id: botPlayerId,
+                name: (typeof data.botName === 'string' && data.botName.trim()) ? data.botName.trim().slice(0, 32) : 'ШІ-суперник',
+                isHost: false,
+                isBot: true,
+                color: botColor,
+                avatar: 1
+            });
+        }
 
         const room = createRoomState({
             code: roomCode,
             name: roomName,
             host: socket.id,
-            maxPlayers,
-            players: [{
-                id: socket.id,
-                name: playerName,
-                isHost: true,
-                color: color || defaultColors[0],
-                avatar: (Number.isInteger(avatar) && avatar >= 0 && avatar <= 19) ? avatar : 0
-            }],
+            maxPlayers: effectiveMaxPlayers,
+            players,
             gameState: generateServerMap(),
             status: 'waiting'
         });
         room.topology = createServerTopology(room.gameState);
         room.rejoinTokens.set(socket.id, createRejoinToken());
+        if (withBot) {
+            room.hasBot = true;
+            room.botPlayerId = botPlayerId;
+        }
 
         rooms.set(roomCode, room);
         socket.join(roomCode);

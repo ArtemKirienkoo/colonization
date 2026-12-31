@@ -47,6 +47,7 @@ const { createSocketRateLimiter } = require('./network/socket-rate-limit');
 const { createSocketState } = require('./network/socket-state');
 const { createServerStart } = require('./network/server-start');
 const { registerConnectionHandlers } = require('./network/connection-handlers');
+const { registerRoomAndGameHandlers } = require('./network/socket-registrars');
 const { registerSocketMiddleware } = require('./network/socket-middleware');
 const { registerConnectionGuard } = require('./network/connection-guard');
 const { registerVersionGuard } = require('./network/version-guard');
@@ -125,7 +126,7 @@ const accountServices = createAccountServices({ ACCOUNT_SESSION_TTL_MS, MAX_ACCO
 
 const { createDevCardDeck, getBuildingsArray, syncBuildingsToRoom, syncResourcesToRoom, syncDevCardsToSocket, syncDevCardsPrivately, emitActionError, checkDiceRollsComplete, updateLargestArmy, updateLongestRoad, broadcastMedals, checkVictory, resetRoomForRestart } = createGameServices({ ARMY_BASE_THRESHOLD, ROAD_BASE_THRESHOLD, computeLongestRoadServer, computeVictoryPointsServer, createServerTopology, crypto, generateServerMap, getAvailableKnightCount, getPublicVictoryPointsForRoom, getRoomsList, io });
 
-registerConnectionHandlers(io, {
+const botCtx = {
     rateLimitData: rateLimiter.getRateLimitData(),
     rooms,
     presenceBySocket,
@@ -183,6 +184,15 @@ registerConnectionHandlers(io, {
     verifyPassword,
     isHashedPassword,
     hashAccountSession
+};
+
+registerConnectionHandlers(io, botCtx);
+
+// Серверний ШІ-опонент для кімнат з hasBot (кнопка «Грати з ботом»).
+const { createBotDirector } = require('./bot/bot-director');
+const botDirector = createBotDirector({
+    rooms,
+    registerHandlers: (botSocket) => registerRoomAndGameHandlers(botSocket, { ...botCtx, io })
 });
 
 const { startServer, getPublicIp, getLocalIp } = createServerStart(server, isCloud);

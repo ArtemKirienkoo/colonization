@@ -96,12 +96,57 @@ document.getElementById('singlePlayerBtn').addEventListener('click', async () =>
             }
         });
 ;
-document.getElementById('playWithBotBtn').addEventListener('click', () => {
+document.getElementById('playWithBotBtn').addEventListener('click', async () => {
             audioManager.playClickSound();
-            document.getElementById('loading').classList.add('active');
-            setTimeout(() => {
-                window.location.href = 'index.html?mode=bot';
-            }, 500);
+            const loadingEl = document.getElementById('loading');
+            if (loadingEl) loadingEl.classList.add('active');
+            try {
+                // Бот грає на сервері як повноправний гравець (ті самі правила/валідація),
+                // тому використовуємо звичайний multiplayer-потік із прапором withBot.
+                const serverUrl = await getSelectedServerUrl();
+                sessionStorage.setItem('serverUrl', serverUrl);
+                await initMultiplayer(serverUrl);
+                if (typeof mySocketId !== 'undefined' && mpClient && mpClient.socket) {
+                    mySocketId = mpClient.socket.id;
+                }
+                const nick = (typeof getProfileNick === 'function' && getProfileNick()) ? getProfileNick() : 'Гравець';
+                const avatar = (typeof getAvatarIndex === 'function' && getAvatarIndex()) ? getAvatarIndex() : 0;
+
+                const data = await new Promise((resolve, reject) => {
+                    const timer = setTimeout(() => reject(new Error('Не вдалося створити кімнату з ботом')), 20000);
+                    mpClient.socket.once('room-created', (roomData) => {
+                        clearTimeout(timer);
+                        resolve(roomData);
+                    });
+                    mpClient.socket.emit('create-room', {
+                        roomName: 'Гра з ботом',
+                        playerName: nick,
+                        maxPlayers: 2,
+                        avatar,
+                        withBot: true
+                    });
+                });
+
+                currentRoomCode = data.roomCode;
+                isHost = true;
+                try {
+                    const me = data.players.find(p => p.id === mySocketId);
+                    if (me && me.color) {
+                        myPlayerColor = me.color;
+                        sessionStorage.setItem('myPlayerColor', me.color);
+                    }
+                } catch (_) { /* noop */ }
+
+                // Хост стартує гру одразу; сервер уже додав бот-гравця й директор ним керує.
+                mpClient.startGame();
+                setTimeout(() => {
+                    window.location.href = 'index.html?mode=multiplayer&host=true&code=' + currentRoomCode + '&bot=1';
+                }, 650);
+            } catch (err) {
+                if (loadingEl) loadingEl.classList.remove('active');
+                console.error('Play with bot failed:', err);
+                alert('Не вдалося почати гру з ботом.\n\n' + ((err && err.message) ? err.message : err));
+            }
         });
 ;
 document.getElementById('multiplayerBtn').addEventListener('click', async () => {
