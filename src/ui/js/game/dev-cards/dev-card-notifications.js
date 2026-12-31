@@ -13,7 +13,7 @@ function showResourceNotification(collected){
             };
             g[i.type].count++;
         }
-        for(const d of Object.values(g))c+='<div style="display:flex;align-items:center;gap:6px;padding:4px 8px;background:rgba(0,0,0,0.18);border-radius:6px;"><span style="font-size:1.3em;">'+d.icon+'</span><span>'+d.name+' ×'+d.count+'</span></div>';
+        for(const d of Object.values(g))c+='<div style="display:flex;align-items:center;gap:6px;padding:4px 8px;background:transparent;border-radius:0;"><span style="font-size:1.3em;">'+d.icon+'</span><span>'+d.name+' ×'+d.count+'</span></div>';
         c+='</div>';
         n.innerHTML=c;
         document.body.appendChild(n);
