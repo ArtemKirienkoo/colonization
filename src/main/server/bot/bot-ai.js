@@ -207,6 +207,31 @@ function listLegalRoads(room, botId) {
     return out;
 }
 
+// Скільки ребер, інцидентних вершині, НЕ блокуються дорогами суперника
+// (кастомне правило isEdgeConnected забороняє дорогу поруч із чужою дорогою).
+function roadFreedomAtVertex(room, vertexKey, botId) {
+    const v = room.topology.vertices.get(vertexKey);
+    if (!v) return 0;
+    const target = roundedPos(v.pos);
+    const opponentRoadEnds = new Set();
+    for (const [ek, b] of room.buildings) {
+        if (b.type !== 'road' || b.playerId === botId) continue;
+        const e = room.topology.edges.get(ek);
+        if (!e) continue;
+        opponentRoadEnds.add(roundedPos(e.va));
+        opponentRoadEnds.add(roundedPos(e.vb));
+    }
+    let freedom = 0;
+    for (const [ek, e] of room.topology.edges) {
+        if (room.buildings.has(ek)) continue;
+        const ends = [roundedPos(e.va), roundedPos(e.vb)];
+        if (!ends.includes(target)) continue;
+        const blocked = ends.some(p => opponentRoadEnds.has(p));
+        if (!blocked) freedom++;
+    }
+    return freedom;
+}
+
 function bestCityVertex(room, botId) {
     let best = null, bestScore = -Infinity;
     for (const [key, b] of room.buildings) {
@@ -309,11 +334,36 @@ function decide(room, botId) {
         if ((prog.settlements || 0) < 1) {
             const sites = listLegalSettlements(room, botId, false);
             let best = null, bs = -Infinity;
-            for (const k of sites) { const s = scoreSettlement(room, k, portMap); if (s > bs) { bs = s; best = k; } }
+            let fallback = null, fs = -Infinity;
+            for (const k of sites) {
+                const s = scoreSettlement(room, k, portMap);
+                const freedom = roadFreedomAtVertex(room, k, botId);
+                if (freedom > 0 && s > bs) { bs = s; best = k; }
+                if (s > fs) { fs = s; fallback = k; }
+            }
+            // Якщо всі найкращі сайти заблоковані чужими дорогами — беремо найкращий загалом.
+            if (!best) best = fallback;
             if (best) return { event: 'sync-build', payload: { roomCode: room.code, type: 'settlement', data: { vertexKey: best } } };
         }
         if ((prog.roads || 0) < 2) {
-            const roads = listLegalRoads(room, botId);
+            let roads = listLegalRoads(room, botId);
+            // Надійний фолбек для першої дороги: ребра, що торкаються поселення бота.
+            if (!roads.length) {
+                const mySettlements = [...room.buildings.entries()]
+                    .filter(([, b]) => b.playerId === botId && (b.type === 'settlement' || b.type === 'city'))
+                    .map(([k]) => k);
+                const incident = new Set();
+                for (const sk of mySettlements) {
+                    const sv = room.topology.vertices.get(sk);
+                    if (!sv) continue;
+                    const target = roundedPos(sv.pos);
+                    for (const [ek, e] of room.topology.edges) {
+                        if (room.buildings.has(ek)) continue;
+                        if ([e.va, e.vb].some(p => roundedPos(p) === target)) incident.add(ek);
+                    }
+                }
+                roads = [...incident];
+            }
             let best = null, bs = -Infinity;
             for (const k of roads) { const e = room.topology.edges.get(k); const s = scoreRoad(room, k, e, coordToKey, portMap); if (s > bs) { bs = s; best = k; } }
             if (best) return { event: 'sync-build', payload: { roomCode: room.code, type: 'road', data: { edgeKey: best } } };
@@ -350,9 +400,16 @@ function decide(room, botId) {
     }
 
     const freeRoads = room.freeRoads?.get(botId) || 0;
+    const myBuildings = [...room.buildings.values()].filter(b => b.playerId === botId);
+    const myCounts = {
+        settlements: myBuildings.filter(b => b.type === 'settlement').length,
+        cities: myBuildings.filter(b => b.type === 'city').length,
+        roads: myBuildings.filter(b => b.type === 'road').length
+    };
+    const MAX_ROADS = 12; // серверний ліміт 15; залишаємо запас і не спамимо дороги
 
     // 1) Безкоштовні дороги від карти «Дороги»
-    if (freeRoads > 0) {
+    if (freeRoads > 0 && myCounts.roads < 15) {
         const roads = listLegalRoads(room, botId);
         if (roads.length) {
             let best = null, bs = -Infinity;
@@ -361,14 +418,14 @@ function decide(room, botId) {
         }
     }
 
-    // 2) Місто (подвоює видобуток)
-    if (canAfford(res, COST.city)) {
+    // 2) Місто (подвоює видобуток); серверний кап — 4 міста
+    if (myCounts.cities < 4 && canAfford(res, COST.city)) {
         const cityKey = bestCityVertex(room, botId);
         if (cityKey) return { event: 'sync-build', payload: { roomCode: room.code, type: 'city', data: { vertexKey: cityKey } } };
     }
 
-    // 3) Поселення
-    if (canAfford(res, COST.settlement)) {
+    // 3) Поселення; серверний кап — 5 сіл/міст сумарно
+    if ((myCounts.settlements + myCounts.cities) < 5 && canAfford(res, COST.settlement)) {
         const sites = listLegalSettlements(room, botId, true);
         let best = null, bs = -Infinity;
         for (const k of sites) { const s = scoreSettlement(room, k, portMap); if (s > bs) { bs = s; best = k; } }
@@ -376,12 +433,11 @@ function decide(room, botId) {
     }
 
     // 4) Торгівля заради міста/села — ПЕРЕД витратою на дороги, щоб не з'їдати дерево/цеглу.
-    const settlementCount = [...room.buildings.values()].filter(b => b.playerId === botId && b.type === 'settlement').length;
     const cityTarget = bestCityVertex(room, botId);
     const settlementTargets = listLegalSettlements(room, botId, true);
     const growthTargets = [
-        { cost: COST.city, available: !!cityTarget },
-        { cost: COST.settlement, available: settlementTargets.length > 0 && settlementCount < 5 }
+        { cost: COST.city, available: !!cityTarget && myCounts.cities < 4 },
+        { cost: COST.settlement, available: settlementTargets.length > 0 && (myCounts.settlements + myCounts.cities) < 5 }
     ].filter(t => t.available);
     for (const t of growthTargets) {
         if (canAfford(res, t.cost)) continue; // уже доступно — будівля вище мала спрацювати
@@ -389,21 +445,26 @@ function decide(room, botId) {
         if (trade) return { event: 'game-action', payload: { roomCode: room.code, action: 'bank-trade', payload: { fromResource: trade.from, toResource: trade.to } } };
     }
 
-    // 5) Дорога (розширення мережі) — лише з запасу, що не блокує наступне село.
-    if (freeRoads > 0 || canAfford(res, COST.road)) {
+    // 5) Купити dev-карту до заповнення доріг: камінь/гуси/вода не конкурують з дорогами
+    //    (дерево/цегла), а карта дає VP/лицарів/ефекти — сильний хід.
+    const deckCount = room.devCardDeck?.length || 0;
+    if (deckCount > 0 && canAfford(res, COST.dev)) {
+        return { event: 'game-action', payload: { roomCode: room.code, action: 'buy-dev-card', payload: {} } };
+    }
+
+    // 6) Дорога (розширення мережі) — лише до м'якого ліміту й з запасу на село.
+    if (myCounts.roads < MAX_ROADS && (freeRoads > 0 || canAfford(res, COST.road))) {
         const roads = listLegalRoads(room, botId);
-        let best = null, bs = 1.2; // поріг, щоб не будувати безглузді дороги
+        let best = null, bs = 4.2; // високий поріг: будуємо лише змістовні дороги
         for (const k of roads) {
             const e = room.topology.edges.get(k);
             const s = scoreRoad(room, k, e, coordToKey, portMap);
             if (s > bs) { bs = s; best = k; }
         }
         if (best) {
-            // Безкоштовна дорога з картки — завжди корисно.
             if (freeRoads > 0) return { event: 'sync-build', payload: { roomCode: room.code, type: 'road', data: { edgeKey: best } } };
-            // Платна: якщо плануємо село, залишаємо по 1 дереву/цеглі на саме село
-            // (за умови, що гуси/вода вже є — інакше село все одно не близьке).
-            const savingForSettlement = settlementCount < 5 &&
+            // Платна: якщо плануємо село, залишаємо дерево/цеглу на саме село.
+            const savingForSettlement = (myCounts.settlements + myCounts.cities) < 5 &&
                 (res.geese || 0) >= 1 && (res.water || 0) >= 1 &&
                 ((res.wood || 0) - COST.road.wood < COST.settlement.wood ||
                  (res.brick || 0) - COST.road.brick < COST.settlement.brick);
@@ -456,13 +517,7 @@ function decide(room, botId) {
         }
     }
 
-    // 7) Купити карту розвитку, якщо немає що будувати
-    const deckCount = room.devCardDeck?.length || 0;
-    if (deckCount > 0 && canAfford(res, COST.dev)) {
-        return { event: 'game-action', payload: { roomCode: room.code, action: 'buy-dev-card', payload: {} } };
-    }
-
-    // 8) Завершити хід
+    // 8) Завершити хід (купівля dev-карти — вище, до заповнення доріг)
     return { event: 'end-turn', payload: { roomCode: room.code, playerId: botId } };
 }
 

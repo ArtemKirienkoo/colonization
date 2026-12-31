@@ -203,4 +203,4 @@ if (require.main === module) {
     startServer();
 }
 
-module.exports = { io, rooms, startServer, getPublicIp, getLocalIp, getRoomsList, server };
+module.exports = { io, rooms, startServer, getPublicIp, getLocalIp, getRoomsList, server, botCtx, botDirector };
