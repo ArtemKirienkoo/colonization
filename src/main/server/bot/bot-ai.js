@@ -371,7 +371,9 @@ function decide(room, botId) {
         if ((prog.settlements || 0) >= 1 && (prog.roads || 0) >= 2) {
             return { event: 'initial-build-end-turn', payload: { roomCode: room.code, playerId: botId } };
         }
-        return null;
+        // Немає жодної легальної дії (село/дорога) — передаємо хід, щоб фаза
+        // не застопилася на null.
+        return { event: 'initial-build-end-turn', payload: { roomCode: room.code, playerId: botId } };
     }
 
     // ---- Регулярний хід ----
@@ -390,8 +392,11 @@ function decide(room, botId) {
         const hex = chooseRobberHex(room, botId, knightPending);
         if (hex) return { event: 'game-action', payload: { roomCode: room.code, action: 'place-robber', payload: { hexKey: hex } } };
         // якщо легальної цілі немає (наприклад лицар і розбійник уже в пустелі) — пропускаємо стан
-        if (knightPending) room.pendingKnightCards.delete(botId);
-        return null;
+        if (knightPending) {
+            room.pendingKnightCards.delete(botId);
+        } else {
+            return null;
+        }
     }
 
     // Кидок кубиків на початку ходу
