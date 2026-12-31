@@ -129,8 +129,31 @@ document.getElementById('playWithBotBtn').addEventListener('click', async () => 
 
                 currentRoomCode = data.roomCode;
                 isHost = true;
+                // Синхронізуємо стан клієнта (він не проходив через createRoom()-promise).
                 try {
-                    const me = data.players.find(p => p.id === mySocketId);
+                    mpClient.roomCode = data.roomCode;
+                    mpClient.isHost = true;
+                } catch (_) { /* noop */ }
+                // КРИТИЧНО: ігрова сторінка після навігації робить rejoin-room,
+                // а сервер пускає назад лише за валідним rejoinToken. Штатний
+                // createRoom()-потік зберігає його сам; тут ми обійшли createRoom,
+                // тому зберігаємо credential вручну (і через клієнт, і напряму).
+                try {
+                    if (data.rejoinToken) {
+                        mpClient._storeRejoinCredential({
+                            roomCode: data.roomCode,
+                            token: data.rejoinToken
+                        });
+                        sessionStorage.setItem('multiplayerRejoinRoomCode', data.roomCode);
+                        sessionStorage.setItem('multiplayerRejoinToken', data.rejoinToken);
+                    } else {
+                        console.warn('[play-with-bot] room-created без rejoinToken!');
+                    }
+                } catch (credErr) {
+                    console.warn('[play-with-bot] не вдалося зберегти rejoin credential:', credErr);
+                }
+                try {
+                    const me = data.players.find(p => p.id === (mySocketId || mpClient.socket.id));
                     if (me && me.color) {
                         myPlayerColor = me.color;
                         sessionStorage.setItem('myPlayerColor', me.color);
@@ -138,10 +161,11 @@ document.getElementById('playWithBotBtn').addEventListener('click', async () => 
                 } catch (_) { /* noop */ }
 
                 // Хост стартує гру одразу; сервер уже додав бот-гравця й директор ним керує.
-                mpClient.startGame();
+                // Надсилаємо напряму з roomCode (mpClient.startGame() міг би повернути через isHost).
+                mpClient.socket.emit('start-game', { roomCode: data.roomCode });
                 setTimeout(() => {
                     window.location.href = 'index.html?mode=multiplayer&host=true&code=' + currentRoomCode + '&bot=1';
-                }, 650);
+                }, 700);
             } catch (err) {
                 if (loadingEl) loadingEl.classList.remove('active');
                 console.error('Play with bot failed:', err);

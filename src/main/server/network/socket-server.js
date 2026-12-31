@@ -80,8 +80,19 @@ const io = socketIo(server, {
         }
     });
 
+    // HTML і модульні JS не мають content-hash у назвах — забороняємо жорстке
+    // кешування, щоб після деплою клієнт одразу отримував свіжий код (ETag
+    // усе одно дозволяє дешевий 304 для незміненого).
+    app.use((req, res, next) => {
+        if (req.path.endsWith('.html') || req.path.startsWith('/js/')) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+        }
+        next();
+    });
     app.use(express.static(path.join(projectRoot, 'src', 'ui')));
-    app.use('/assets', express.static(path.join(projectRoot, 'assets')));
+    app.use('/assets', express.static(path.join(projectRoot, 'assets'), {
+        setHeaders: (res) => res.setHeader('Cache-Control', 'public, max-age=86400')
+    }));
 
 return { app, server, io, isCloud };
 }

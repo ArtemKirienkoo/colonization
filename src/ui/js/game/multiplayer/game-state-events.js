@@ -3,6 +3,18 @@ function registerGameStateSyncHandlers(client) {
         console.log('Game state sync:', data);
         myPlayerId = getMyPlayerId();
         hideGameLoadingOverlay();
+
+        // Після rejoin сервер надсилає roster гравців (включно з серверним ботом)
+        // у game-state-sync — зберігаємо його для панелі ходів/імен/кольорів.
+        if (Array.isArray(data.players) && data.players.length && typeof multiplayerClient !== 'undefined' && multiplayerClient) {
+            const same = Array.isArray(multiplayerClient.players) &&
+                multiplayerClient.players.length === data.players.length &&
+                multiplayerClient.players.every((p, i) => p && data.players[i] && p.id === data.players[i].id);
+            if (!same) {
+                multiplayerClient.players = data.players;
+                try { updateTurnOrderPanel(); } catch (_) { /* noop */ }
+            }
+        }
         if (data.gamePhase === 'dice-roll') {
             console.log('[game-state-sync] dice-roll phase detected');
             startDicePhase({
