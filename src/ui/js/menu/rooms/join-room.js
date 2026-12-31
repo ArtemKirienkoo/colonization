@@ -1,17 +1,76 @@
-document.getElementById('copyRoomCodeBtn').addEventListener('click', () => {
-            const code = document.getElementById('roomCodeDisplay').textContent;
-            navigator.clipboard.writeText(code).then(() => {
-                const btn = document.getElementById('copyRoomCodeBtn');
-                btn.textContent = '✓';
-                btn.classList.add('copied');
-                setTimeout(() => {
-                    btn.textContent = '';
-                    btn.classList.remove('copied');
-                }, 1500);
-            }).catch(err => {
-                console.error('Failed to copy: ', err);
-            });
-        });
+// Копіювання коду кімнати. Старий обробник покладався лише на
+// navigator.clipboard, який існує не завжди (HTTP без localhost, деякі
+// Electron/WebView-оточення) — тоді клік мовчки нічого не робив. Додаємо
+// execCommand-fallback, делегування (кнопка може перерендерюватись) і фідбек.
+(function setupRoomCodeCopy() {
+    async function copyText(text) {
+        if (navigator.clipboard && window.isSecureContext) {
+            try {
+                // Рace з таймаутом: у автоматизованому/без-гesture контексті
+                // navigator.clipboard.writeText може зависнути, тоді ж
+                // перейти на execCommand-fallback.
+                const p = Promise.resolve(navigator.clipboard.writeText(text)).then(() => true, () => false);
+                const timeout = new Promise(resolve => setTimeout(() => resolve(null), 1000));
+                const winner = await Promise.race([p, timeout]);
+                if (winner === true) return true;
+            } catch (err) {
+                console.warn('clipboard.writeText failed, using fallback:', err);
+            }
+        }
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.top = '-9999px';
+            ta.style.left = '-9999px';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            ta.setSelectionRange(0, ta.value.length);
+            const ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            return ok;
+        } catch (err) {
+            console.error('Copy fallback failed:', err);
+            return false;
+        }
+    }
+
+    function flashButton(btn, ok) {
+        if (!btn) return;
+        btn.textContent = ok ? '✓' : '!';
+        btn.classList.add('copied');
+        btn.title = ok ? 'Скопійовано!' : 'Не вдалося скопіювати';
+        setTimeout(() => {
+            btn.textContent = '';
+            btn.classList.remove('copied');
+            btn.title = 'Копіювати код';
+        }, 1600);
+    }
+
+    // Делегування на document: працює і для поточної, і для будь-якої
+    // перествореної кнопки без повторного біндингу.
+    document.addEventListener('click', async (e) => {
+        const btn = e.target && e.target.closest ? e.target.closest('#copyRoomCodeBtn') : null;
+        if (!btn) return;
+        e.preventDefault();
+        const codeEl = document.getElementById('roomCodeDisplay');
+        const code = (codeEl && codeEl.textContent ? codeEl.textContent : '').trim();
+        if (!code) {
+            flashButton(btn, false);
+            return;
+        }
+        const ok = await copyText(code);
+        flashButton(btn, ok);
+        if (ok) {
+            try {
+                if (typeof showMessage === 'function') showMessage('Код кімнати скопійовано: ' + code);
+            } catch (_) { /* showMessage необов'язковий */ }
+        }
+    });
+})();
 ;
 document.getElementById('confirmJoinRoom').addEventListener('click', () => {
             audioManager.playClickSound();

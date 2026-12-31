@@ -13,7 +13,9 @@
             const fillEl = document.getElementById('serverProgressFill');
             const percentEl = document.getElementById('serverLoadingPercent');
             const SERVER_URL = 'https://colonization.onrender.com';
-            const SERVER_TIMEOUT_MS = 80000; // скільки очікувати повернення сервера зі сну (Render free: 30-60 с cold start)
+            // Скоротено: cold start Render free 30-60 с, робимо максимум 15 с,
+            // інакше екран загрузки «зависає» набагато довше за гарну версію.
+            const SERVER_TIMEOUT_MS = 15000;
 
             let progress = 0;
             let target = 10;
