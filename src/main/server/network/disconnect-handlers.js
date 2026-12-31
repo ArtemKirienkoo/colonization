@@ -50,7 +50,7 @@ socket.on('disconnect', () => {
                             socket.to(code).emit('host-disconnected', {
                                 playerId: socket.id,
                                 playerName: player.name,
-                                message: 'Хозяїн тимчасово відключився. Якщо не повернеться за 1 хвилину — кімнату буде закрито.',
+                                message: 'Гравець тимчасово відключився. Якщо не повернеться за 1 хвилину — його буде замінено ботом.',
                                 graceSeconds: Math.round(DISCONNECT_GRACE_MS / 1000)
                             });
                         }
@@ -58,7 +58,7 @@ socket.on('disconnect', () => {
                     } else {
                         // Гра не почалась — закриваємо кімнату одразу
                         io.to(code).emit('room-closed', {
-                            message: 'Хозяїн вийшов з кімнати'
+                            message: 'Гравець вийшов з кімнати'
                         });
                         rooms.delete(code);
                         clearAllDisconnectTimersForRoom(code);
