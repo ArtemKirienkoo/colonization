@@ -20,6 +20,7 @@ const {
 
 const DB_UNAVAILABLE_MESSAGE = 'База акаунтів тимчасово недоступна. Спробуйте пізніше.';
 const { checkAuthRate, validatePasswordStrength, TOO_MANY_ATTEMPTS_MESSAGE } = require('../security/auth-guard');
+const { isBreachedPassword } = require('../security/password-breach');
 
 function registerAuthPasswordResetHandlers(socket, dependencies) {
     socket.on('auth-forgot-password', async ({ email } = {}) => {
@@ -140,6 +141,10 @@ function registerAuthPasswordResetHandlers(socket, dependencies) {
         const passwordError = validatePasswordStrength(pass);
         if (passwordError) {
             socket.emit('auth-reset-password-confirm-result', { success: false, error: passwordError });
+            return;
+        }
+        if (await isBreachedPassword(pass)) {
+            socket.emit('auth-reset-password-confirm-result', { success: false, error: 'Цей пароль знайдено у публічних витоках. Оберіть інший.' });
             return;
         }
         const tokenHash = typeof resetToken === 'string' && resetToken ? hashAccountSession(resetToken) : '';

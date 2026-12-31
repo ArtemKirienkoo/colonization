@@ -1,5 +1,6 @@
 const DB_UNAVAILABLE_MESSAGE = 'База акаунтів тимчасово недоступна. Спробуйте пізніше.';
 const { checkAuthRate, validatePasswordStrength, TOO_MANY_ATTEMPTS_MESSAGE } = require('../security/auth-guard');
+const { isBreachedPassword } = require('../security/password-breach');
 
 function registerAuthRegisterHandler(socket, dependencies) {
     const { createAccountSession, generateAccountId, generateRandomNick, getAccountsCollection, hashPassword } = dependencies;
@@ -24,6 +25,10 @@ socket.on('auth-register', async ({ login, password, email }) => {
         const passwordError = validatePasswordStrength(password);
         if (passwordError) {
             socket.emit('auth-register-result', { success: false, error: passwordError });
+            return;
+        }
+        if (await isBreachedPassword(password)) {
+            socket.emit('auth-register-result', { success: false, error: 'Цей пароль знайдено у публічних витоках. Оберіть інший.' });
             return;
         }
         if (login.length > 20) {

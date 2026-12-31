@@ -17,6 +17,24 @@ socket.on('create-room', (data = {}) => {
         }
         roomName = normalizeDisplayName(roomName, 'Кімната', 40);
         playerName = normalizeDisplayName(playerName, 'Гравець', 32);
+
+        // Обмеження на створення кімнат одним сокетом та загалом по інстансу,
+        // щоб не можна було наштампувати тисячі кімнат (memory + rooms-list amplification).
+        const maxOwnedRooms = parseInt(process.env.MAX_OWNED_ROOMS || '3', 10);
+        const maxTotalRooms = parseInt(process.env.MAX_TOTAL_ROOMS || '200', 10);
+        let ownedWaitingRooms = 0;
+        for (const r of rooms.values()) {
+            if (r.host === socket.id && r.status === 'waiting') ownedWaitingRooms++;
+        }
+        if (ownedWaitingRooms >= maxOwnedRooms) {
+            socket.emit('create-room-error', { message: 'Забагато відкритих кімнат. Закрийте попередню кімнату.' });
+            return;
+        }
+        if (rooms.size >= maxTotalRooms) {
+            socket.emit('create-room-error', { message: 'Сервер тимчасово переповнений. Спробуйте пізніше.' });
+            return;
+        }
+
         const existingRoom = Array.from(rooms.values()).find(room =>
             room.name.toLowerCase() === roomName.toLowerCase()
         );

@@ -6,6 +6,7 @@ const express = require('express');
 const http = require('http');
 const socketIo = require('socket.io');
 const path = require('path');
+const { storageState } = require('../auth/storage-state');
 
 function createSocketServer() {
 const app = express();
@@ -34,6 +35,10 @@ app.use((req, res, next) => {
         res.setHeader('Referrer-Policy', 'no-referrer');
         res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
         res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+        res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+        res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+        res.setHeader('X-DNS-Prefetch-Control', 'off');
         next();
     });
 
@@ -57,6 +62,22 @@ const io = socketIo(server, {
     // Health-check endpoint for monitoring (before static handlers)
     app.get('/health', (req, res) => {
         res.json({ status: 'ok' });
+    });
+
+    // Readiness: на відміну від /health, враховує доступність Mongo.
+    // Якщо Mongo не налаштована (локальний режим без MONGODB_URI) — ready.
+    app.get('/ready', async (req, res) => {
+        const col = storageState.accountsCollection;
+        if (!col) return res.json({ status: 'ready', mongo: 'disabled' });
+        try {
+            await Promise.race([
+                col.estimatedDocumentCount(),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('mongo timeout')), 2500))
+            ]);
+            return res.json({ status: 'ready', mongo: 'up' });
+        } catch (e) {
+            return res.status(503).json({ status: 'not-ready', mongo: 'down' });
+        }
     });
 
     app.use(express.static(path.join(projectRoot, 'src', 'ui')));

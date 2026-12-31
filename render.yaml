@@ -1,0 +1,42 @@
+# Інфраструктура як код для Render (Blueprint).
+# ВАЖЛИВО: якщо сервіс уже створено вручну, цей файл не переконфігурує його
+# автоматично — задайте ті самі Build/Start команди в Dashboard (або створіть
+# Blueprint-сервіс із цього репо).
+#
+# Build-gate: чиста установка БЕЗ dev-залежностей (electron не потрібен серверу)
+# + прогін тестів. Start: лише сервер (Electron-клієнт збирається окремо).
+services:
+  - type: web
+    name: colonization
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev && npm test
+    startCommand: node src/main/server/index.js
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CLOUD
+        value: "true"
+      - key: PASSWORD_BREACH_CHECK
+        value: "1"
+      # Секрети задаються в Dashboard (sync: false = не зберігати значення в репо)
+      - key: MONGODB_URI
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      # Версійний гейт клієнта: після розповсюдження нового інсталятора
+      # встановіть тут мінімальну підтримувану версію (наприклад 1.0.0).
+      - key: MIN_CLIENT_VERSION
+        value: "0.0.0"

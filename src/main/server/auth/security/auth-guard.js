@@ -5,23 +5,37 @@
 
 const AUTH_WINDOW_MS = 60 * 1000;
 const AUTH_MAX_PER_SOCKET = 20;          // auth-подій за хвилину з одного сокета
-const LOGIN_MAX_FAILURES = 8;             // після 8 провалів
-const LOGIN_LOCK_MS = 15 * 60 * 1000;     // тимчасова блокування логіну на 15 хв
+const AUTH_MAX_PER_IP = 60;              // auth-подій за хвилину з однієї IP
+const LOGIN_MAX_FAILURES = 8;            // після 8 провалів для пари (логін+IP)
+const LOGIN_LOCK_MS = 15 * 60 * 1000;    // тимчасова блокування на 15 хв
 
-const socketAuthEvents = new Map(); // socketId -> number[] (timestamps)
-const loginFailures = new Map();   // normalizedLogin -> { count, lockedUntil }
+const socketAuthEvents = new Map(); // socketId -> number[]
+const ipAuthEvents = new Map();     // ip -> number[]
+const loginFailures = new Map();    // `${login}::${ip}` -> { count, lockedUntil }
 
-function checkAuthRate(socket) {
-    const id = socket && socket.id ? socket.id : 'unknown';
-    const now = Date.now();
-    let arr = socketAuthEvents.get(id);
+function pruneWindow(map, key, now) {
+    let arr = map.get(key);
     if (!arr) {
         arr = [];
-        socketAuthEvents.set(id, arr);
+        map.set(key, arr);
     }
     while (arr.length && now - arr[0] > AUTH_WINDOW_MS) arr.shift();
-    if (arr.length >= AUTH_MAX_PER_SOCKET) return false;
-    arr.push(now);
+    return arr;
+}
+
+// Повертає false, якщо перевищено ліміт для сокета АБО IP.
+function checkAuthRate(socket, ip) {
+    const now = Date.now();
+    const socketId = socket && socket.id ? socket.id : 'unknown';
+    const bySocket = pruneWindow(socketAuthEvents, socketId, now);
+    if (bySocket.length >= AUTH_MAX_PER_SOCKET) return false;
+    bySocket.push(now);
+
+    const ipKey = ip || 'unknown';
+    const byIp = pruneWindow(ipAuthEvents, ipKey, now);
+    if (byIp.length >= AUTH_MAX_PER_IP) return false;
+    byIp.push(now);
+
     return true;
 }
 
@@ -33,25 +47,30 @@ function normalizeLogin(login) {
     return String(login == null ? '' : login).trim().toLowerCase();
 }
 
-function isLoginLocked(login) {
-    const key = normalizeLogin(login);
-    const entry = loginFailures.get(key);
+function failureKey(login, ip) {
+    return normalizeLogin(login) + '::' + (ip || 'unknown');
+}
+
+// Блокування прив’язане до пари логін+IP: нападник з іншої IP не може
+// навмисно заблокувати вхід жертви з її пристрою.
+function isLoginLocked(login, ip) {
+    const entry = loginFailures.get(failureKey(login, ip));
     if (!entry || !entry.lockedUntil) return false;
     if (Date.now() >= entry.lockedUntil) {
-        loginFailures.delete(key);
+        loginFailures.delete(failureKey(login, ip));
         return false;
     }
     return true;
 }
 
-function loginLockRetryAfterSec(login) {
-    const entry = loginFailures.get(normalizeLogin(login));
+function loginLockRetryAfterSec(login, ip) {
+    const entry = loginFailures.get(failureKey(login, ip));
     if (!entry || !entry.lockedUntil) return 0;
     return Math.max(1, Math.ceil((entry.lockedUntil - Date.now()) / 1000));
 }
 
-function recordLoginFailure(login) {
-    const key = normalizeLogin(login);
+function recordLoginFailure(login, ip) {
+    const key = failureKey(login, ip);
     const now = Date.now();
     const entry = loginFailures.get(key) || { count: 0, lockedUntil: 0 };
     entry.count += 1;
@@ -62,8 +81,8 @@ function recordLoginFailure(login) {
     loginFailures.set(key, entry);
 }
 
-function resetLoginFailures(login) {
-    loginFailures.delete(normalizeLogin(login));
+function resetLoginFailures(login, ip) {
+    loginFailures.delete(failureKey(login, ip));
 }
 
 function validatePasswordStrength(password) {

@@ -9,3 +9,17 @@ Thumbs.db
 accounts.json
 
 _backup_signs_original/
+
+# Secrets / local environment
+.env
+.env.*
+!.env.example
+
+# Локальні AI-моделі/джерела та звіт з безпеки (не для публічного репо)
+AI/
+PROJECT_DEFICIENCIES_FULL_ANALYSIS.txt
+
+# Резервні/тимчасові артефакти
+*.bak
+*.orig
+

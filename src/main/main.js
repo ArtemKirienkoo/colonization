@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -105,15 +105,22 @@ function createWindow() {
         return { action: 'deny' };
     });
 
+    // Жодних пристроєвих дозволів рендереру (камера/мікрофон/геолокація/нотифікації).
+    try {
+        session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+        session.defaultSession.setPermissionCheckHandler(() => false);
+    } catch (_) { /* noop */ }
+
     // Забороняємо відхід застосунку на сторонній сайт у тому самому вікні.
-    // Дозволені лише локальні сторінки гри (file://) або той самий http-хост
-    // (наприклад, localhost:3000 у режимі --use-http-server).
+    // Дозволені лише сторінки гри всередині директорії застосунку (file://)
+    // або той самий http-хост (наприклад, localhost:3000 у --use-http-server).
+    const appFileRoot = pathToFileURL(path.join(__dirname, '..') + path.sep).href;
     mainWindow.webContents.on('will-navigate', (event, url) => {
         let allowed = false;
         try {
             const target = new URL(url);
             const current = new URL(mainWindow.webContents.getURL());
-            allowed = target.protocol === 'file:' ||
+            allowed = (target.protocol === 'file:' && target.href.startsWith(appFileRoot)) ||
                 (target.protocol.startsWith('http') && target.host === current.host);
         } catch (_) {
             allowed = false;

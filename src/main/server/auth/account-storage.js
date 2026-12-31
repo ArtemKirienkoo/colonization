@@ -100,6 +100,12 @@ async function initAccountsStorage(options = {}) {
         }
         // Унікальний індекс: email (потрібен для відновлення пароля). Sparse — бо поле є не в всіх.
         try { await storageState.accountsCollection.createIndex({ email: 1 }, { unique: true, sparse: true }); } catch (_) {}
+        // Індекси для частих авторизованих запитів (id — кожна auth/social операція,
+        // login — вхід, nick — друзі/пошук). Унікальність nick закриває race у перевірці
+        // на рівні застосунку; якщо в історії вже є дублікати, індекс не створиться (не фатально).
+        try { await storageState.accountsCollection.createIndex({ id: 1 }, { unique: true }); } catch (_) {}
+        try { await storageState.accountsCollection.createIndex({ login: 1 }, { unique: true }); } catch (_) {}
+        try { await storageState.accountsCollection.createIndex({ nick: 1 }); } catch (_) {}
     } catch (e) {
         console.error('[auth] MongoDB connection FAILED, falling back to local JSON:', e.message);
         storageState.accountsCollection = null;

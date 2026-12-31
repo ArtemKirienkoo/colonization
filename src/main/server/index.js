@@ -49,8 +49,12 @@ const { createServerStart } = require('./network/server-start');
 const { registerConnectionHandlers } = require('./network/connection-handlers');
 const { registerSocketMiddleware } = require('./network/socket-middleware');
 const { registerConnectionGuard } = require('./network/connection-guard');
+const { registerVersionGuard } = require('./network/version-guard');
+const { registerProcessGuard } = require('./network/process-guard');
 const { registerGracefulShutdown } = require('./network/graceful-shutdown');
 const { startRoomReaper } = require('./rooms/room-reaper');
+
+registerProcessGuard();
 
 const { server, io, isCloud } = createSocketServer();
 const rateLimiter = createSocketRateLimiter();
@@ -58,7 +62,29 @@ const { checkRateLimit } = rateLimiter;
 const { rooms, presenceBySocket, socketsByPlayer, disconnectTimers, getRoomsList } = createSocketState();
 const roomCloseHooks = new Set();
 
+// Коалесценція глобальних розсилок rooms-list: багато хендлерів викликають
+// io.emit('rooms-list', getRoomsList()) — об'єднуємо їх у не більше ніж ~4/с,
+// завжди відправляючи свіжий список (аргумент окремого виклику ігнорується).
+(function installRoomsListCoalescer() {
+    const originalEmit = io.emit.bind(io);
+    let scheduled = false;
+    io.emit = function patchedEmit(event, ...args) {
+        if (event === 'rooms-list') {
+            if (scheduled) return true;
+            scheduled = true;
+            const timer = setTimeout(() => {
+                scheduled = false;
+                try { originalEmit('rooms-list', getRoomsList()); } catch (_) { /* noop */ }
+            }, 250);
+            if (typeof timer.unref === 'function') timer.unref();
+            return true;
+        }
+        return originalEmit(event, ...args);
+    };
+})();
+
 registerConnectionGuard(io);
+registerVersionGuard(io);
 registerSocketMiddleware(io, { checkRateLimit });
 
 const DISCONNECT_GRACE_MS = parseInt(process.env.DISCONNECT_GRACE_MS, 10) > 0

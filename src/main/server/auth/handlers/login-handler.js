@@ -9,6 +9,7 @@ const {
     INVALID_CREDENTIALS_MESSAGE,
     TOO_MANY_ATTEMPTS_MESSAGE
 } = require('../security/auth-guard');
+const { connectionKey } = require('../../network/connection-guard');
 
 function registerAuthLoginHandler(socket, dependencies) {
     const { createAccountSession, getAccountsCollection, hashPassword, isHashedPassword, verifyPassword } = dependencies;
@@ -17,19 +18,20 @@ socket.on('auth-login', async ({ login, password }) => {
         const accountsCollection = getAccountsCollection();
         login = String(login || '').trim();
         password = String(password || '');
+        const ip = connectionKey(socket);
         if (!login || !password) {
             socket.emit('auth-login-result', { success: false, error: 'Введіть логін і пароль!' });
             return;
         }
-        if (!checkAuthRate(socket)) {
+        if (!checkAuthRate(socket, ip)) {
             socket.emit('auth-login-result', { success: false, error: TOO_MANY_ATTEMPTS_MESSAGE });
             return;
         }
-        if (isLoginLocked(login)) {
+        if (isLoginLocked(login, ip)) {
             socket.emit('auth-login-result', {
                 success: false,
                 error: TOO_MANY_ATTEMPTS_MESSAGE,
-                retryAfterSec: loginLockRetryAfterSec(login)
+                retryAfterSec: loginLockRetryAfterSec(login, ip)
             });
             return;
         }
@@ -46,16 +48,16 @@ socket.on('auth-login', async ({ login, password }) => {
                         loginHandlerDummyHash = dummyHash;
                     }
                     await verifyPassword(password, dummyHash);
-                    recordLoginFailure(login);
+                    recordLoginFailure(login, ip);
                     socket.emit('auth-login-result', { success: false, error: INVALID_CREDENTIALS_MESSAGE });
                     return;
                 }
                 if (!await verifyPassword(password, account.password)) {
-                    recordLoginFailure(login);
+                    recordLoginFailure(login, ip);
                     socket.emit('auth-login-result', { success: false, error: INVALID_CREDENTIALS_MESSAGE });
                     return;
                 }
-                resetLoginFailures(login);
+                resetLoginFailures(login, ip);
                 if (!isHashedPassword(account.password)) {
                     try {
                         await accountsCollection.updateOne({ id: account.id }, { $set: { password: await hashPassword(password) } });
