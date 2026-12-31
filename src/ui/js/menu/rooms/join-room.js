@@ -64,11 +64,7 @@
         }
         const ok = await copyText(code);
         flashButton(btn, ok);
-        if (ok) {
-            try {
-                if (typeof showMessage === 'function') showMessage('Код кімнати скопійовано: ' + code);
-            } catch (_) { /* showMessage необов'язковий */ }
-        }
+        // (фідбек по кнопці; повідомлення не показується — воно заважало)
     });
 })();
 ;

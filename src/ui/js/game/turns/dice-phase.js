@@ -222,7 +222,15 @@ function updateDicePhaseUI() {
 function onPlayerDiceRolled(data) {
     initialPhase.diceRolls.set(data.playerId, data.total);
     initialPhase.totalPlayers = data.totalPlayers;
-
+    // Синхронізуємо кубики з авторитарним кидком сервера: до цього клієнт
+    // вже вказав власний (локальний) кидок у initialDie1/initialDie2,
+    // тому сума на кубиках могла не збігатися з total.
+    if (data && data.die1 != null && data.die2 != null && data.playerId === myPlayerId) {
+        const die1El = document.getElementById('initialDie1');
+        const die2El = document.getElementById('initialDie2');
+        if (die1El) die1El.textContent = '⚀⚁⚂⚃⚄⚅'[data.die1 - 1];
+        if (die2El) die2El.textContent = '⚀⚁⚂⚃⚄⚅'[data.die2 - 1];
+    }
     updateDicePhaseUI();
     
     // Don't close the overlay here - wait for server to either:
