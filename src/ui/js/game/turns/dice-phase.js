@@ -100,49 +100,36 @@ function startDicePhase(data) {
             return;
         }
 
-        const die1 = Math.floor(Math.random() * 6) + 1;
-        const die2 = Math.floor(Math.random() * 6) + 1;
-        const total = die1 + die2;
-        initialPhase.myRoll = total;
-        console.log('Кидок:', die1, die2, 'сума:', total);
-
-        // Свій кидок у списку результатів — ОДРАЗУ, без очікування серверного
-        // ехо (player-dice-rolled може прилетіти із затримкою на повільному
-        // сервері, і вікно «звіту» виглядало порожнім).
-        if (myPlayerId) initialPhase.diceRolls.set(myPlayerId, total);
-        updateDicePhaseUI();
-
-        // Анімація — 3D-кидок в області кубиків вікна
-        const die1El = document.getElementById('initialDie1');
-        const die2El = document.getElementById('initialDie2');
-        const _initAreaRoll = document.getElementById('initialDiceArea');
-        if (die1El && die2El && _initAreaRoll) {
-            Dice3D.play(_initAreaRoll, die1, die2, { onDone: function () {
-                die1El.textContent = '⚀⚁⚂⚃⚄⚅'[die1-1];
-                die2El.textContent = '⚀⚁⚂⚃⚄⚅'[die2-1];
-            } });
-        }
-
-        status.textContent = '✅ Ви кинули кубики! Очікування інших гравців...';
-        status.style.color = '#27ae60';
+        status.textContent = '🎲 Кидаємо кубики...';
+        status.style.color = '#f1c40f';
         newBtn.disabled = true;
         newBtn.style.opacity = '0.5';
         newBtn.style.cursor = 'not-allowed';
 
         if (multiplayerClient && isMultiplayer) {
-            // Просимо сервер кинути кубики — сервер сам генерує випадкові значення,
-            // клієнт не передає die1/die2 (захист від підробки результату кидка)
+            // Сервер генерує die1/die2/total. Анімацію й піктограми кубиків
+            // показуємо з авторитарних даних у onPlayerDiceRolled, бо локальний
+            // випадковий кидок НЕ збігався з істинною сумою (особливо з ботом).
             multiplayerClient.rollDiceInitial();
         } else {
+            const die1 = Math.floor(Math.random() * 6) + 1;
+            const die2 = Math.floor(Math.random() * 6) + 1;
+            const total = die1 + die2;
+            initialPhase.myRoll = total;
+            if (myPlayerId) initialPhase.diceRolls.set(myPlayerId, total);
+            const die1El = document.getElementById('initialDie1');
+            const die2El = document.getElementById('initialDie2');
+            const _initAreaRoll = document.getElementById('initialDiceArea');
+            if (die1El && die2El && _initAreaRoll) {
+                Dice3D.play(_initAreaRoll, die1, die2, { onDone: function () {
+                    die1El.textContent = '⚀⚁⚂⚃⚄⚅'[die1-1];
+                    die2El.textContent = '⚀⚁⚂⚃⚄⚅'[die2-1];
+                } });
+            }
+            status.textContent = '✅ Ви кинули кубики!';
+            status.style.color = '#27ae60';
             handleMyDiceRoll(total);
         }
-
-        // Залишаємо гравця у вікні зі списком гравців та статусом очікування
-        // Вікно закриється автоматично, коли всі кинуть кубики
-        setTimeout(() => {
-            // Не закриваємо overlay - гравець бачить список гравців
-            // Вікно закриється через onPlayerDiceRolled коли всі кинуть
-        }, 900);
     });
 
     // Rejoin у середині фази: кидок цього гравця вже є на сервері —
@@ -222,14 +209,32 @@ function updateDicePhaseUI() {
 function onPlayerDiceRolled(data) {
     initialPhase.diceRolls.set(data.playerId, data.total);
     initialPhase.totalPlayers = data.totalPlayers;
-    // Синхронізуємо кубики з авторитарним кидком сервера: до цього клієнт
-    // вже вказав власний (локальний) кидок у initialDie1/initialDie2,
-    // тому сума на кубиках могла не збігатися з total.
-    if (data && data.die1 != null && data.die2 != null && data.playerId === myPlayerId) {
+    const isMine = data.playerId === myPlayerId;
+    if (isMine) initialPhase.myRoll = data.total;
+
+    // Кубики показуємо ТІЛЬКИ з авторитарних значень сервера, щоб сума
+    // піктограм завжди збігалася з total у списку результатів.
+    if (isMine && data.die1 != null && data.die2 != null) {
         const die1El = document.getElementById('initialDie1');
         const die2El = document.getElementById('initialDie2');
-        if (die1El) die1El.textContent = '⚀⚁⚂⚃⚄⚅'[data.die1 - 1];
-        if (die2El) die2El.textContent = '⚀⚁⚂⚃⚄⚅'[data.die2 - 1];
+        const area = document.getElementById('initialDiceArea');
+        const setText = () => {
+            if (die1El) die1El.textContent = '⚀⚁⚂⚃⚄⚅'[data.die1 - 1];
+            if (die2El) die2El.textContent = '⚀⚁⚂⚃⚄⚅'[data.die2 - 1];
+        };
+        if (area) Dice3D.play(area, data.die1, data.die2, { onDone: setText });
+        else setText();
+        const status = document.getElementById('dicePhaseStatus');
+        if (status) {
+            status.textContent = '✅ Ви кинули кубики! Очікування інших гравців...';
+            status.style.color = '#27ae60';
+        }
+        const rollBtn = document.getElementById('rollDiceInitialBtn');
+        if (rollBtn) {
+            rollBtn.disabled = true;
+            rollBtn.style.opacity = '0.5';
+            rollBtn.style.cursor = 'not-allowed';
+        }
     }
     updateDicePhaseUI();
     

@@ -170,21 +170,62 @@ function edgeEndpointKeys(room, edge, coordToKey) {
     return [roundedPos(edge.va), roundedPos(edge.vb)].map(p => coordToKey.get(p)).filter(Boolean);
 }
 
+// Чи придатна вершина для майбутнього поселення бота (не зайнята,
+// дотримано правила відстані ≥2 ребра від інших будівель).
+function isViableSite(room, vertexKey, botId) {
+    const v = room.topology.vertices.get(vertexKey);
+    if (!v) return false;
+    if (room.buildings.has(vertexKey)) return false;
+    const target = roundedPos(v.pos);
+    for (const [ek, e] of room.topology.edges) {
+        const ends = [roundedPos(e.va), roundedPos(e.vb)];
+        if (!ends.includes(target)) continue;
+        const other = ends[0] === target ? ends[1] : ends[0];
+        const b = room.buildings.get(other);
+        if (b && (b.type === 'settlement' || b.type === 'city')) return false;
+    }
+    return roadFreedomAtVertex(room, vertexKey, botId) > 0;
+}
+
+// Чи приєднана вершина до дорожньої мережі бота
+function isConnectedToMyRoads(room, vertexKey, botId) {
+    const v = room.topology.vertices.get(vertexKey);
+    if (!v) return false;
+    const b = room.buildings.get(vertexKey);
+    if (b && b.playerId === botId) return true;
+    const target = roundedPos(v.pos);
+    for (const [ek, e] of room.topology.edges) {
+        const ends = [roundedPos(e.va), roundedPos(e.vb)];
+        if (!ends.includes(target)) continue;
+        const road = room.buildings.get(ek);
+        if (road && road.type === 'road' && road.playerId === botId) return true;
+    }
+    return false;
+}
+
 function scoreRoad(room, edgeKey, edge, coordToKey, portMap) {
+    const botId = room.__botId;
     const ends = edgeEndpointKeys(room, edge, coordToKey);
-    let bestSite = 0;
+    const weights = scarcityWeights(room);
+    let best = 0;
     for (const vk of ends) {
         const v = room.topology.vertices.get(vk);
-        if (!v) continue;
-        // Оцінюємо потенціал вершини; якщо там вже є будівля бота — це продовження мережі
-        const b = room.buildings.get(vk);
-        if (b && b.playerId === room.__botId) bestSite = Math.max(bestSite, 6);
-        else bestSite = Math.max(bestSite, sitePotential(room, { ...v, __key: vk }, portMap) * 0.55);
+        if (!v || room.buildings.has(vk)) continue;
+        // Цінна лише вершина-фронтір, яку ця дорога ВПЕРШЕ підключає до мережі
+        if (isConnectedToMyRoads(room, vk, botId)) continue;
+        if (!isViableSite(room, vk, botId)) continue;
+        const prod = vertexProduction(room, v);
+        const wYield = weightedYield(room, v, weights);
+        const port = portMap.get(vk);
+        const portBonus = port ? (port.ratio === 2 ? 6 : 3) : 0;
+        const freedom = Math.min(roadFreedomAtVertex(room, vk, botId), 3);
+        best = Math.max(best, wYield * 0.6 + prod.diversity * 1.5 + portBonus + freedom * 1.2);
     }
-    // Легкий бонус за внесок у найдовшу дорогу
+    // Бонус за найдовшу дорогу, коли вже реально претендуємо на медаль
     let roadLen = 0;
-    try { roadLen = computeLongestRoadServer(room, room.__botId) || 0; } catch (_) {}
-    return bestSite + Math.min(roadLen, 12) * 0.15 + 0.6;
+    try { roadLen = computeLongestRoadServer(room, botId) || 0; } catch (_) {}
+    const medalBonus = roadLen >= 5 ? Math.min(roadLen, 12) * 0.5 : 0;
+    return best + medalBonus;
 }
 
 function listLegalSettlements(room, botId, requireRoad) {
@@ -466,10 +507,12 @@ function decide(room, botId) {
         return { event: 'game-action', payload: { roomCode: room.code, action: 'buy-dev-card', payload: {} } };
     }
 
-    // 6) Дорога (розширення мережі) — лише до м'якого ліміту й з запасу на село.
-    if (myCounts.roads < MAX_ROADS && (freeRoads > 0 || canAfford(res, COST.road))) {
+    // 6) Дорога (розширення мережі) — лише до цільового фронтіра й з запасу на село.
+    //    Ліміт доріг прив'язаний до кількості будівель: не спамимо дороги в порожнечу.
+    const roadCap = Math.min(MAX_ROADS, Math.max(6, (myCounts.settlements + myCounts.cities) * 2 + 3));
+    if (myCounts.roads < roadCap && (freeRoads > 0 || canAfford(res, COST.road))) {
         const roads = listLegalRoads(room, botId);
-        let best = null, bs = 4.2; // високий поріг: будуємо лише змістовні дороги
+        let best = null, bs = 12.0; // будуємо лише дороги до реально придатного сайту/порту/медалі
         for (const k of roads) {
             const e = room.topology.edges.get(k);
             const s = scoreRoad(room, k, e, coordToKey, portMap);

@@ -72,29 +72,33 @@
                 clearInterval(moveTimer);
 
                 // Плавно доводимо полоску до 100% і ОДРАЗУ після цього ховаємо екран.
-                // Жодних штучних затримок: 100% означає, що сервер вже готовий.
-                const FILL_MS = 500; // тривалість фінального заповнення до 100%
+                // Жодних штучних затримок: 100% означає, що меню готове.
+                const FILL_MS = 150; // тривалість фінального заповнення до 100%
                 if (fillEl) fillEl.style.transition = 'width ' + FILL_MS + 'ms ease';
                 renderProgress(100);
 
                 setTimeout(() => {
                     loadingScreen.classList.add('fade-out');
                     document.body.classList.remove('boot-loading');
-                    setTimeout(() => loadingScreen.remove(), 800);
+                    setTimeout(() => loadingScreen.remove(), 250);
                 }, FILL_MS);
             }
 
-            // Повна загрузка сторінки (шрифти, скрипти тощо), з страховочним лімітом
+            // Готовність DOM/скриптів (НЕ чекаємо на window.load — там 16 МБ відео
+            // на фоні, яке гальмує старт на багато секунд).
+            const domReady = new Promise(resolve => {
+                if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', resolve, { once: true });
+                else resolve();
+            });
             const pageLoaded = Promise.race([
-                new Promise(resolve => {
-                    if (document.readyState === 'complete') resolve();
-                    else window.addEventListener('load', resolve, { once: true });
-                }),
-                new Promise(resolve => setTimeout(resolve, 8000))
+                domReady,
+                new Promise(resolve => setTimeout(resolve, 1500))
             ]);
 
-            // Коли і сервер готовий, і нічого не заважає грі — показуємо меню
-            Promise.all([waitServerReady(), pageLoaded]).then(([online]) => finish(online));
+            // Пробуджуємо хмарний сервер У ФОНІ, але не блокуємо меню:
+            // гравець бачить меню за ~0.4 с, а Render прокидається паралельно.
+            waitServerReady();
+            Promise.all([pageLoaded, new Promise(r => setTimeout(r, 250))]).then(() => finish(false));
         })();
 ;
 const CLOUD_SERVER_URL = sessionStorage.getItem('serverUrl') || 'https://colonization.onrender.com';

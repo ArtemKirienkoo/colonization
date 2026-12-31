@@ -72,7 +72,7 @@ function createBotDirector({ rooms, registerHandlers }) {
             console.error('[bot-director] failed to register handlers for', room.code, err);
             return null;
         }
-        const rt = { socket, botId, nextAt: Date.now() + 1400, sig: null, actions: 0, stuckUntil: 0 };
+        const rt = { socket, botId, nextAt: Date.now() + 1400, sig: null, actions: 0, stuckUntil: 0, lastPhase: room.gamePhase, initialBuildHoldUntil: 0 };
         runtime.set(room.code, rt);
         return rt;
     }
@@ -101,6 +101,18 @@ function createBotDirector({ rooms, registerHandlers }) {
             if (!rooms.has(code)) { runtime.delete(code); continue; }
 
             if (now < (rt.stuckUntil || 0) || now < rt.nextAt) continue;
+
+            // Клієнт тримає вікно початкових кубиків із 5-секундним відліком
+            // після initial-build-start. Не будуємо раніше, ніж воно закриється,
+            // інакше бот (якщо ходить першим) розставляє села поверх вікна.
+            if (room.gamePhase !== rt.lastPhase) {
+                rt.lastPhase = room.gamePhase;
+                if (room.gamePhase === 'initial-build') {
+                    rt.initialBuildHoldUntil = now + 5600;
+                    rt.nextAt = Math.max(rt.nextAt, rt.initialBuildHoldUntil);
+                }
+            }
+            if (room.gamePhase === 'initial-build' && now < (rt.initialBuildHoldUntil || 0)) continue;
 
             const sig = segmentSignature(room, rt.botId);
             if (sig !== rt.sig) { rt.sig = sig; rt.actions = 0; }
