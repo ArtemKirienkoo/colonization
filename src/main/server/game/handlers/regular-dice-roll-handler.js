@@ -1,5 +1,5 @@
 function registerRegularDiceRollHandler(socket, dependencies) {
-    const { checkVictory, crypto, io, rooms, syncBuildingsToRoom } = dependencies;
+    const { checkVictory, crypto, io, rooms, syncBuildingsToRoom, syncResourcesToRoom } = dependencies;
 
 socket.on('regular-dice-roll', (data = {}) => {
         if (!data || typeof data !== 'object' || Array.isArray(data)) return;
@@ -117,23 +117,21 @@ socket.on('regular-dice-roll', (data = {}) => {
             }
         }
         
-        // Send resource collection data to all players
-        io.to(roomCode).emit('collect-resources', {
-            diceTotal: total,
-            resourceUpdates: resourceUpdates,
-            robberHexKey: robberHexKey
-        });
-
-        // Авторитетний ПОВНИЙ синк ресурсів після виробництва. Клієнт жорстко
-        // виставляє лічильники за серверною правдою — це лікує десинк
-        // «попап «Отримано ресурси!» показується, а лічильники не змінюються»,
-        // який виникав, коли локальна модель розходилась із server truth
-        // (phantom-нарахування, rejoin, застарілі sync-resources від клієнта).
-        const syncedResources = {};
-        for (const [pid, res] of room.playerResources) {
-            syncedResources[pid] = res;
+        // Приватна доставка collect-resources: кожен гравець отримує лише власні
+        // нові totals (клієнт усе одно застосовує лише запис під своїм playerId).
+        for (const [pid, ownTotals] of Object.entries(resourceUpdates)) {
+            io.to(pid).emit('collect-resources', {
+                diceTotal: total,
+                resourceUpdates: { [pid]: ownTotals },
+                robberHexKey: robberHexKey
+            });
         }
-        io.to(roomCode).emit('resources-synced', { resources: syncedResources });
+
+        // Авторитетний приватний синк ресурсів після виробництва: кожен отримує
+        // лише власну руку (лікує десинк і не розкриває чужі ресурси).
+        if (typeof syncResourcesToRoom === 'function') {
+            syncResourcesToRoom(roomCode, room);
+        }
         
         // Check for victory (player reached 10 VP) after resource collection
         checkVictory(roomCode, room);

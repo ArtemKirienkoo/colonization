@@ -1,4 +1,14 @@
 const DB_UNAVAILABLE_MESSAGE = 'База акаунтів тимчасово недоступна. Спробуйте пізніше.';
+let loginHandlerDummyHash = null;
+const {
+    checkAuthRate,
+    isLoginLocked,
+    loginLockRetryAfterSec,
+    recordLoginFailure,
+    resetLoginFailures,
+    INVALID_CREDENTIALS_MESSAGE,
+    TOO_MANY_ATTEMPTS_MESSAGE
+} = require('../security/auth-guard');
 
 function registerAuthLoginHandler(socket, dependencies) {
     const { createAccountSession, getAccountsCollection, hashPassword, isHashedPassword, verifyPassword } = dependencies;
@@ -11,20 +21,44 @@ socket.on('auth-login', async ({ login, password }) => {
             socket.emit('auth-login-result', { success: false, error: 'Введіть логін і пароль!' });
             return;
         }
+        if (!checkAuthRate(socket)) {
+            socket.emit('auth-login-result', { success: false, error: TOO_MANY_ATTEMPTS_MESSAGE });
+            return;
+        }
+        if (isLoginLocked(login)) {
+            socket.emit('auth-login-result', {
+                success: false,
+                error: TOO_MANY_ATTEMPTS_MESSAGE,
+                retryAfterSec: loginLockRetryAfterSec(login)
+            });
+            return;
+        }
         if (accountsCollection) {
             try {
                 const account = await accountsCollection.findOne({ login: login });
                 if (!account) {
-                    socket.emit('auth-login-result', { success: false, error: 'Такого акаунта не існує' });
+                    // Рівняємо час відповіді з існуючим акаунтом (scrypt), щоб не
+                    // можна було перебирати логіни за таймінгом, і не розкриваємо,
+                    // існує логін чи ні.
+                    let dummyHash = loginHandlerDummyHash;
+                    if (!dummyHash) {
+                        dummyHash = await hashPassword('dummy-timing-equalizer');
+                        loginHandlerDummyHash = dummyHash;
+                    }
+                    await verifyPassword(password, dummyHash);
+                    recordLoginFailure(login);
+                    socket.emit('auth-login-result', { success: false, error: INVALID_CREDENTIALS_MESSAGE });
                     return;
                 }
-                if (!verifyPassword(password, account.password)) {
-                    socket.emit('auth-login-result', { success: false, error: 'Невірний пароль!' });
+                if (!await verifyPassword(password, account.password)) {
+                    recordLoginFailure(login);
+                    socket.emit('auth-login-result', { success: false, error: INVALID_CREDENTIALS_MESSAGE });
                     return;
                 }
+                resetLoginFailures(login);
                 if (!isHashedPassword(account.password)) {
                     try {
-                        await accountsCollection.updateOne({ id: account.id }, { $set: { password: hashPassword(password) } });
+                        await accountsCollection.updateOne({ id: account.id }, { $set: { password: await hashPassword(password) } });
                     } catch (_) { }
                 }
                 const sessionToken = await createAccountSession(account.id);

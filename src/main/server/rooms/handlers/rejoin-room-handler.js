@@ -147,12 +147,12 @@ socket.on('rejoin-room', (data = {}) => {
 
         // Ресурси и ПО гравця (Issue #6): без цього після rejoin клієнт знову
         // стартував з порожніми лічильниками, хоч сервер тримав актуальні значення.
-        if (room.playerResources instanceof Map) {
-            const resData = {};
-            for (const [pid, res] of room.playerResources) {
-                if (pid) resData[pid] = res;
-            }
-            socket.emit('resources-synced', { resources: resData, source: 'rejoin' });
+        if (room.playerResources instanceof Map && room.playerResources.has(socket.id)) {
+            // Приватно: повертаємо лише руку гравця, який перепідключився.
+            socket.emit('resources-synced', {
+                resources: { [socket.id]: room.playerResources.get(socket.id) },
+                source: 'rejoin'
+            });
         }
         if (room.playerVP instanceof Map && room.playerVP.size > 0) {
             socket.emit('vp-synced', {

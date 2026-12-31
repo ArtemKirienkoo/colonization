@@ -98,6 +98,32 @@ function createWindow() {
     // Remove default menu bar (no "Гра", "Дії", "Вид", "Довідка")
     Menu.setApplicationMenu(null);
 
+    // Будь-які window.open з рендерера не створюють нового вікна застосунку:
+    // http(s)-посилання відкриваємо у системному браузері.
+    mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+        if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+        return { action: 'deny' };
+    });
+
+    // Забороняємо відхід застосунку на сторонній сайт у тому самому вікні.
+    // Дозволені лише локальні сторінки гри (file://) або той самий http-хост
+    // (наприклад, localhost:3000 у режимі --use-http-server).
+    mainWindow.webContents.on('will-navigate', (event, url) => {
+        let allowed = false;
+        try {
+            const target = new URL(url);
+            const current = new URL(mainWindow.webContents.getURL());
+            allowed = target.protocol === 'file:' ||
+                (target.protocol.startsWith('http') && target.host === current.host);
+        } catch (_) {
+            allowed = false;
+        }
+        if (!allowed) {
+            event.preventDefault();
+            if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+        }
+    });
+
     // Handle close-game request from renderer
     ipcMain.on('close-game', () => {
         mainWindow.close();

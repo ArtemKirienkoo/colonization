@@ -94,7 +94,7 @@ async function initAccountsStorage(options = {}) {
                 a && typeof a.password === 'string' &&
                 a.password.length > 0 && !isHashedPassword(a.password)
             ) {
-                await storageState.accountsCollection.updateOne({ id: a.id }, { $set: { password: hashPassword(a.password) } });
+                await storageState.accountsCollection.updateOne({ id: a.id }, { $set: { password: await hashPassword(a.password) } });
                 console.log('[auth] Hashed legacy plaintext password for:', a.login);
             }
         }

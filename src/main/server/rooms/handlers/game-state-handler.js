@@ -55,12 +55,12 @@ socket.on('request-game-state', (data = {}) => {
         // було втрачено (race, рання гілка return, перезапуск сокета) — повернення
         // лишалось з НУЛЬОВИМИ лічильниками («у гравця пропали всі ресурси»).
         // Повторюємо повний синк тут: події ідемпотентні (повна серверна правда).
-        if (room.playerResources instanceof Map && room.playerResources.size > 0) {
-            const resSyncData = {};
-            for (const [pid, res] of room.playerResources) {
-                if (pid) resSyncData[pid] = res;
-            }
-            socket.emit('resources-synced', { resources: resSyncData, source: 'request-game-state' });
+        if (room.playerResources instanceof Map && room.playerResources.has(socket.id)) {
+            // Приватно: лише ресурси запитувача, а не повна мапа всіх гравців.
+            socket.emit('resources-synced', {
+                resources: { [socket.id]: room.playerResources.get(socket.id) },
+                source: 'request-game-state'
+            });
         }
         if (room.playerVP instanceof Map && room.playerVP.size > 0) {
             socket.emit('vp-synced', {

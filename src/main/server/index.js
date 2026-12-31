@@ -48,6 +48,7 @@ const { createSocketState } = require('./network/socket-state');
 const { createServerStart } = require('./network/server-start');
 const { registerConnectionHandlers } = require('./network/connection-handlers');
 const { registerSocketMiddleware } = require('./network/socket-middleware');
+const { registerConnectionGuard } = require('./network/connection-guard');
 const { registerGracefulShutdown } = require('./network/graceful-shutdown');
 const { startRoomReaper } = require('./rooms/room-reaper');
 
@@ -57,6 +58,7 @@ const { checkRateLimit } = rateLimiter;
 const { rooms, presenceBySocket, socketsByPlayer, disconnectTimers, getRoomsList } = createSocketState();
 const roomCloseHooks = new Set();
 
+registerConnectionGuard(io);
 registerSocketMiddleware(io, { checkRateLimit });
 
 const DISCONNECT_GRACE_MS = parseInt(process.env.DISCONNECT_GRACE_MS, 10) > 0

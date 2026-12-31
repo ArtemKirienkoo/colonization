@@ -85,14 +85,18 @@ function handlePlaceRobberAction(ctx) {
                     fromResources[stolenResource]--;
                     toResources[stolenResource]++;
                 }
-                io.to(roomCode).emit('resource-stolen', {
+                // Приватне сповіщення лише двом учасникам крадіжки: тип вкраденого
+                // ресурсу — прихована інформація для інших гравців.
+                const stolenPayload = {
                     fromPlayerId: victimId,
                     toPlayerId: socket.id,
                     resource: stolenResource,
                     success: stolenResource !== null,
                     hasEnoughCards: totalResources >= 7,
                     playerId: socket.id
-                });
+                };
+                io.to(socket.id).emit('resource-stolen', stolenPayload);
+                io.to(victimId).emit('resource-stolen', stolenPayload);
             }
 
             io.to(roomCode).emit('game-state-update', {

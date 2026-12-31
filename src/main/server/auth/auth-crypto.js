@@ -1,4 +1,7 @@
 const crypto = require('crypto');
+const { promisify } = require('util');
+
+const scryptAsync = promisify(crypto.scrypt);
 
 const ACCOUNT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_ACCOUNT_SESSIONS = 5;
@@ -27,21 +30,28 @@ function isHashedPassword(stored) {
     return typeof stored === 'string' && stored.startsWith('scrypt$');
 }
 
-function hashPassword(password) {
+async function hashPassword(password) {
     const salt = crypto.randomBytes(16).toString('hex');
-    const hash = crypto.scryptSync(String(password), salt, SCRYPT_KEYLEN).toString('hex');
+    // Асинхронний scrypt: синхронний варіант блокував би event loop на кожній
+    // реєстрації/логіні (amplification для DoS через auth-події).
+    const hash = (await scryptAsync(String(password), salt, SCRYPT_KEYLEN)).toString('hex');
     return 'scrypt$' + salt + '$' + hash;
 }
 
-function verifyPassword(password, stored) {
+async function verifyPassword(password, stored) {
     if (typeof stored !== 'string') return false;
-    if (!isHashedPassword(stored)) return stored === String(password);
+    // Легасі-паролі у відкритому вигляді: порівнюємо за сталий час.
+    if (!isHashedPassword(stored)) {
+        const a = Buffer.from(stored);
+        const b = Buffer.from(String(password));
+        return a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
     try {
         const parts = stored.split('$');
         if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
         const [, salt, expectedHex] = parts;
         const expected = Buffer.from(expectedHex, 'hex');
-        const actual = crypto.scryptSync(String(password), salt, SCRYPT_KEYLEN);
+        const actual = await scryptAsync(String(password), salt, SCRYPT_KEYLEN);
         return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
     } catch (error) {
         console.error('[auth] Password verification error:', error.message);

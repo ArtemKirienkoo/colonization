@@ -19,12 +19,17 @@ const {
 } = require('../password-reset');
 
 const DB_UNAVAILABLE_MESSAGE = 'База акаунтів тимчасово недоступна. Спробуйте пізніше.';
+const { checkAuthRate, validatePasswordStrength, TOO_MANY_ATTEMPTS_MESSAGE } = require('../security/auth-guard');
 
 function registerAuthPasswordResetHandlers(socket, dependencies) {
     socket.on('auth-forgot-password', async ({ email } = {}) => {
         const emailNorm = normalizeEmail(email);
         if (!isValidEmail(emailNorm)) {
             socket.emit('auth-forgot-password-result', { success: false, error: 'Введіть коректний email' });
+            return;
+        }
+        if (!checkAuthRate(socket)) {
+            socket.emit('auth-forgot-password-result', { success: false, error: TOO_MANY_ATTEMPTS_MESSAGE });
             return;
         }
         if (!getAccountsCollection()) {
@@ -35,7 +40,9 @@ function registerAuthPasswordResetHandlers(socket, dependencies) {
         try {
             const acc = await findAccountByEmail(emailNorm);
             if (!acc) {
-                socket.emit('auth-forgot-password-result', { success: false, error: 'Акаунт з таким email не знайдено' });
+                // Не розкриваємо, чи існує email: відповідаємо так само, як для
+                // існуючого (без реальної відправки листа).
+                socket.emit('auth-forgot-password-result', { success: true, devMode: true });
                 return;
             }
 
@@ -81,6 +88,10 @@ function registerAuthPasswordResetHandlers(socket, dependencies) {
     });
 
     socket.on('auth-verify-reset-code', async ({ email, code } = {}) => {
+        if (!checkAuthRate(socket)) {
+            socket.emit('auth-verify-reset-code-result', { success: false, error: TOO_MANY_ATTEMPTS_MESSAGE });
+            return;
+        }
         const emailNorm = normalizeEmail(email);
         const record = passwordResets.get(emailNorm);
         if (!record) {
@@ -121,9 +132,14 @@ function registerAuthPasswordResetHandlers(socket, dependencies) {
     });
 
     socket.on('auth-reset-password-confirm', async ({ resetToken, newPassword } = {}) => {
+        if (!checkAuthRate(socket)) {
+            socket.emit('auth-reset-password-confirm-result', { success: false, error: TOO_MANY_ATTEMPTS_MESSAGE });
+            return;
+        }
         const pass = String(newPassword || '');
-        if (pass.length < 4 || pass.length > 128) {
-            socket.emit('auth-reset-password-confirm-result', { success: false, error: 'Пароль має містити від 4 до 128 символів' });
+        const passwordError = validatePasswordStrength(pass);
+        if (passwordError) {
+            socket.emit('auth-reset-password-confirm-result', { success: false, error: passwordError });
             return;
         }
         const tokenHash = typeof resetToken === 'string' && resetToken ? hashAccountSession(resetToken) : '';
@@ -147,7 +163,7 @@ function registerAuthPasswordResetHandlers(socket, dependencies) {
         try {
             const result = await accountsCollection.updateOne(
                 { id: rec.accountId },
-                { $set: { password: hashPassword(pass), sessionTokens: [] } }
+                { $set: { password: await hashPassword(pass), sessionTokens: [] } }
             );
             if (!result || !result.matchedCount) {
                 socket.emit('auth-reset-password-confirm-result', { success: false, error: 'Акаунт не знайдено' });

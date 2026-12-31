@@ -1,4 +1,5 @@
 const DB_UNAVAILABLE_MESSAGE = 'База акаунтів тимчасово недоступна. Спробуйте пізніше.';
+const { checkAuthRate, validatePasswordStrength, TOO_MANY_ATTEMPTS_MESSAGE } = require('../security/auth-guard');
 
 function registerAuthRegisterHandler(socket, dependencies) {
     const { createAccountSession, generateAccountId, generateRandomNick, getAccountsCollection, hashPassword } = dependencies;
@@ -16,6 +17,15 @@ socket.on('auth-register', async ({ login, password, email }) => {
             socket.emit('auth-register-result', { success: false, error: 'Введіть логін і пароль!' });
             return;
         }
+        if (!checkAuthRate(socket)) {
+            socket.emit('auth-register-result', { success: false, error: TOO_MANY_ATTEMPTS_MESSAGE });
+            return;
+        }
+        const passwordError = validatePasswordStrength(password);
+        if (passwordError) {
+            socket.emit('auth-register-result', { success: false, error: passwordError });
+            return;
+        }
         if (login.length > 20) {
             socket.emit('auth-register-result', { success: false, error: 'Логін занадто довгий (макс. 20 символів)' });
             return;
@@ -24,7 +34,7 @@ socket.on('auth-register', async ({ login, password, email }) => {
             id: generateAccountId(),
             login: login,
             nick: await generateRandomNick(),
-            password: hashPassword(password),
+            password: await hashPassword(password),
             cups: 0,
             email: emailNorm || '',
             friends: [],

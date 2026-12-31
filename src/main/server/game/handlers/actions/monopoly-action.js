@@ -41,20 +41,20 @@ function handleMonopolyAction(ctx) {
                     stolenFrom[player.id] = stolenCount;
                 }
             }
+            // У кімнатні події не додаємо повну руку монополіста (myResources):
+            // точні ресурси кожен отримує приватно через resources-synced.
             io.to(roomCode).emit('game-state-update', {
                 type: 'monopoly-completed',
                 playerId: socket.id,
                 resource: resource,
                 stolenCount: totalStolen,
-                stolenFrom: stolenFrom,
-                myResources: myResources
+                stolenFrom: stolenFrom
             });
             io.to(roomCode).emit('monopoly-completed', {
                 playerId: socket.id,
                 resource: resource,
                 stolenCount: totalStolen,
-                stolenFrom: stolenFrom,
-                myResources: myResources
+                stolenFrom: stolenFrom
             });
             syncResourcesToRoom(roomCode, room);
             syncDevCardsPrivately(room);
