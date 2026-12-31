@@ -13,9 +13,12 @@
             const fillEl = document.getElementById('serverProgressFill');
             const percentEl = document.getElementById('serverLoadingPercent');
             const SERVER_URL = 'https://colonization.onrender.com';
-            // Скоротено: cold start Render free 30-60 с, робимо максимум 10 с
-            // (раніше було 80 с — «гра довго грузе»).
-            const SERVER_TIMEOUT_MS = 10000;
+            const HEALTH_URL = SERVER_URL + '/health';
+            // Render free прокидається 30–60 с: даємо достатній ліміт, але
+            // закриваємо екран МИТТЄВО, щойно сервер відповів (без зайвих затримок).
+            const SERVER_TIMEOUT_MS = 75000;
+            const PING_TIMEOUT_MS = 1800;
+            const POLL_INTERVAL_MS = 300;
 
             let progress = 0;
             let target = 10;
@@ -28,12 +31,10 @@
                 if (percentEl) percentEl.textContent = Math.round(value) + '%';
             }
 
-            // Плавне наближення смуги до цільового значення.
-            // Ціль росте ПОТИХЕНЬКУ весь час, поки сервер запускається
-            // (максимум до 92%), тому полоска не добігає до кінця заздалегідь.
-            // До 100% вона піднімається ЛИШЕ тоді, коли сервер готовий.
-            const CRAWL_MAX = 92;   // стеля повзучості до готовності сервера
-            const CRAWL_SPEED = 13; // чим більше число, тим повільніший ріст
+            // Смуга повзе до 92%, поки сервер запускається; 100% — лише
+            // коли сервер справді відповів.
+            const CRAWL_MAX = 92;
+            const CRAWL_SPEED = 13;
             const moveTimer = setInterval(() => {
                 if (finished) return;
                 const elapsedSec = (Date.now() - startedAt) / 1000;
@@ -43,62 +44,53 @@
                 renderProgress();
             }, 50);
 
-            // Пінг сервера: будь-яка HTTP відповідь означає, що сервер живий
-            async function pingServer() {
+            // Пінг: будь-яка HTTP-відповідь (навіть 404 з /health) = сервер живий.
+            // Короткий abort-таймаут, щоб не чекати 8 с на кожній невдалій спробі.
+            async function pingOnce(url) {
+                const controller = new AbortController();
+                const abortTimer = setTimeout(() => controller.abort(), PING_TIMEOUT_MS);
                 try {
-                    const controller = new AbortController();
-                    const abortTimer = setTimeout(() => controller.abort(), 8000);
-                    await fetch(SERVER_URL, { method: 'GET', mode: 'no-cors', cache: 'no-store', signal: controller.signal });
-                    clearTimeout(abortTimer);
+                    await fetch(url, { method: 'GET', mode: 'no-cors', cache: 'no-store', signal: controller.signal });
                     return true;
-                } catch (err) {
+                } catch (_) {
                     return false;
+                } finally {
+                    clearTimeout(abortTimer);
                 }
             }
 
-            // Чекаємо, поки сервер буде повністю доступним (з повторними спробами)
+            async function pingServer() {
+                if (await pingOnce(HEALTH_URL)) return true;
+                return pingOnce(SERVER_URL);
+            }
+
+            // Починаємо пробуджувати Render негайно (не чекаємо window.load —
+            // там 16 МБ фонового відео), і опитуємо часто, щоб зловити
+            // момент готовності одразу, без зайвих секунд.
             async function waitServerReady() {
                 const deadline = Date.now() + SERVER_TIMEOUT_MS;
                 while (Date.now() < deadline) {
                     if (await pingServer()) return true;
-                    await new Promise(r => setTimeout(r, 1200));
+                    await new Promise(r => setTimeout(r, POLL_INTERVAL_MS));
                 }
                 return false;
             }
 
-            function finish(serverOnline) {
+            function finish() {
                 if (finished) return;
                 finished = true;
                 clearInterval(moveTimer);
 
-                // Плавно доводимо полоску до 100% і ОДРАЗУ після цього ховаємо екран.
-                // Жодних штучних затримок: 100% означає, що меню готове.
-                const FILL_MS = 150; // тривалість фінального заповнення до 100%
-                if (fillEl) fillEl.style.transition = 'width ' + FILL_MS + 'ms ease';
+                // Жодних штучних анімацій: сервер готовий -> одразу 100% і меню.
                 renderProgress(100);
-
-                setTimeout(() => {
-                    loadingScreen.classList.add('fade-out');
-                    document.body.classList.remove('boot-loading');
-                    setTimeout(() => loadingScreen.remove(), 250);
-                }, FILL_MS);
+                document.body.classList.remove('boot-loading');
+                if (loadingScreen) {
+                    loadingScreen.style.display = 'none';
+                    setTimeout(() => loadingScreen.remove(), 40);
+                }
             }
 
-            // Готовність DOM/скриптів (НЕ чекаємо на window.load — там 16 МБ відео
-            // на фоні, яке гальмує старт на багато секунд).
-            const domReady = new Promise(resolve => {
-                if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', resolve, { once: true });
-                else resolve();
-            });
-            const pageLoaded = Promise.race([
-                domReady,
-                new Promise(resolve => setTimeout(resolve, 1500))
-            ]);
-
-            // Пробуджуємо хмарний сервер У ФОНІ, але не блокуємо меню:
-            // гравець бачить меню за ~0.4 с, а Render прокидається паралельно.
-            waitServerReady();
-            Promise.all([pageLoaded, new Promise(r => setTimeout(r, 250))]).then(() => finish(false));
+            waitServerReady().then(finish);
         })();
 ;
 const CLOUD_SERVER_URL = sessionStorage.getItem('serverUrl') || 'https://colonization.onrender.com';
