@@ -3,6 +3,15 @@ function registerDiceResourceHandlers(client) {
         console.log('Regular dice rolled:', data);
         const d1 = document.getElementById('die1');
         const d2 = document.getElementById('die2');
+        const onRollShown = () => {
+            // При сумі 7 сервер чекає place-robber і блокує всі дії.
+            // У мультиплеєрі раніше ніхто не вмикав robberMode — через це
+            // розбійника не можна було поставити і хід зависав.
+            if (data && data.total === 7 && data.playerId === myPlayerId && !robberMode) {
+                handleSevenRolled();
+            }
+            flushPendingResourceCollection();
+        };
         if (d1 && d2) {
             audioManager.playDiceSound();
             Dice3D.play(document.getElementById('diceArea'), data.die1, data.die2, {
@@ -10,11 +19,11 @@ function registerDiceResourceHandlers(client) {
                     d1.innerHTML = '<span class="die-value">' + '⚀⚁⚂⚃⚄⚅'[data.die1-1] + '</span>';
                     d2.innerHTML = '<span class="die-value">' + '⚀⚁⚂⚃⚄⚅'[data.die2-1] + '</span>';
                     document.getElementById('total').textContent = 'Сума: ' + data.total;
-                    flushPendingResourceCollection();
+                    onRollShown();
                 }
             });
         } else {
-            flushPendingResourceCollection();
+            onRollShown();
         }
     });
     client.onCollectResources((data) => {

@@ -33,6 +33,8 @@ socket.on('regular-dice-roll', (data = {}) => {
         room.turnState.diceRolled = true;
         room.turnState.actionsLocked = false;
         room.turnState.lastRoll = total;
+        // При сумі 7 розбійник має бути переміщений (замість видобутку ресурсів),
+        // тому сервер блокує дії, доки не надійде place-robber.
         room.turnState.robberMovePending = total === 7;
         
         // Broadcast dice result to ALL players (for resource collection)

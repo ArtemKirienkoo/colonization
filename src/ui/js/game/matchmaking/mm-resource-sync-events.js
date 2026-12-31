@@ -51,6 +51,18 @@ mpClient.socket.on('robber-synced', (data) => {
             }
             robberMode = false;
             gameState.cardInProgress = false;
+            // Повертаємо кнопки, які вимкнув handleSevenRolled() при «7»
+            const rollBtn = document.getElementById('rollBtn');
+            if (rollBtn) { rollBtn.disabled = false; rollBtn.style.opacity = '1'; rollBtn.style.cursor = 'pointer'; }
+            const tradeBtn = document.getElementById('tradeBtn');
+            if (tradeBtn) { tradeBtn.disabled = false; tradeBtn.style.opacity = '1'; tradeBtn.style.cursor = 'pointer'; }
+            const endTurnBtn = document.getElementById('endTurnBtn');
+            if (endTurnBtn) {
+                endTurnBtn.disabled = false;
+                endTurnBtn.style.opacity = '1';
+                endTurnBtn.style.cursor = 'pointer';
+                endTurnBtn.title = 'Завершити хід';
+            }
             renderMap(mapData, canvas, mapHexSize);
         }
     });

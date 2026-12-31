@@ -248,12 +248,21 @@ function chooseRobberHex(room, botId, knightOnlyDesert) {
     const resources = room.gameState?.resources || {};
     const current = room.robber?.hexKey;
     const candidates = Object.keys(resources).filter(hk => hk !== current);
+    // Сервер для «7» вимагає гекс із поселенням суперника; якщо таких немає —
+    // дозволяє будь-який не-пустельний гекс (інакше бот застрягав на action-error).
+    const touchesOpponent = hk => [...room.buildings.values()].some(b => {
+        if (b.playerId === botId || (b.type !== 'settlement' && b.type !== 'city')) return false;
+        const v = room.topology?.vertices?.get(b.vertexKey || b.key);
+        return !!(v && (v.hexes || []).some(h => keyOfHex(h) === hk));
+    });
+    const anyOpponentHex = candidates.some(touchesOpponent);
     let best = null, bestScore = -Infinity;
     for (const hk of candidates) {
         const r = resources[hk];
         const isDesert = r === 'desert';
         if (knightOnlyDesert) { if (!isDesert) continue; }
         else if (isDesert) continue;
+        if (!knightOnlyDesert && anyOpponentHex && !touchesOpponent(hk)) continue;
         let oppLoss = 0, ownLoss = 0;
         for (const [vk, b] of room.buildings) {
             if (b.type !== 'settlement' && b.type !== 'city') continue;

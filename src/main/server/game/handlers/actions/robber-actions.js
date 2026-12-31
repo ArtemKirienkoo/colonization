@@ -39,8 +39,15 @@ function handlePlaceRobberAction(ctx) {
 
             if (!isKnightMove &&
                 !adjacentBuildings.some(building => building.playerId !== socket.id)) {
-                emitActionError(socket, room, 'Оберіть гекс із поселенням суперника!');
-                return;
+                // Якщо на всій дошці немає жодного гекса з поселенням суперника —
+                // дозволяємо будь-який не-пустельний гекс, бо інакше хід на «7»
+                // неможливо завершити (тупік).
+                const anyOpponentSettlements = [...room.buildings.values()].some(b =>
+                    b.playerId !== socket.id && (b.type === 'settlement' || b.type === 'city'));
+                if (anyOpponentSettlements) {
+                    emitActionError(socket, room, 'Оберіть гекс із поселенням суперника!');
+                    return;
+                }
             }
 
             const robberPlayer = room.players.find(p => p.id === socket.id);

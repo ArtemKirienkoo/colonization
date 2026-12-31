@@ -83,6 +83,19 @@ function getAvailableHexesForRobber() {
         }
     }
     
+    // Якщо немає гексів із чужими поселеннями (наприклад усі вже під розбійником),
+    // дозволяємо будь-який не-пустельний гекс — інакше хід на «7» стає тупіком.
+    if (available.length === 0) {
+        for (const h of allHexes) {
+            const k = hexKey(h);
+            if (!ls.has(k)) continue;
+            const res = mapData.resources.get(k);
+            if (res === 'desert') continue;
+            if (gameState.robber.hexKey === k) continue;
+            available.push({ hex: h, key: k, number: mapData.numbers.get(k), resource: res, ownerPlayerId: null });
+        }
+    }
+
     return available;
 }
 ;
