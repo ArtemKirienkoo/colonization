@@ -507,31 +507,37 @@ function decide(room, botId) {
         return { event: 'game-action', payload: { roomCode: room.code, action: 'buy-dev-card', payload: {} } };
     }
 
-    // 6) Дорога (розширення мережі) — лише до цільового фронтіра й з запасу на село.
-    //    Ліміт доріг прив'язаний до кількості будівель: не спамимо дороги в порожнечу.
-    const roadCap = Math.min(MAX_ROADS, Math.max(6, (myCounts.settlements + myCounts.cities) * 2 + 3));
-    if (myCounts.roads < roadCap && (freeRoads > 0 || canAfford(res, COST.road))) {
+    // 6) Дорога — ТІЛЬКИ коли вона відкриває конкретне гарне місце для села
+    //    або дає реальний шанс на найдовшу дорогу. Інакше це "тупа" дорога.
+    const roadCap = Math.min(MAX_ROADS, Math.max(5, (myCounts.settlements + myCounts.cities) * 2 + 1));
+    const canBuildRoadNow = freeRoads > 0 || canAfford(res, COST.road);
+    if (myCounts.roads < roadCap && canBuildRoadNow) {
         const roads = listLegalRoads(room, botId);
-        let best = null, bs = 12.0; // будуємо лише дороги до реально придатного сайту/порту/медалі
+        let best = null, bs = -Infinity;
         for (const k of roads) {
             const e = room.topology.edges.get(k);
             const s = scoreRoad(room, k, e, coordToKey, portMap);
             if (s > bs) { bs = s; best = k; }
         }
-        if (best) {
+        // Не будуємо дорогу "в нікуди": потрібен хороший фронтір
+        // або реальна гонка за найдовшою дорогою.
+        const roadLenNow = (() => { try { return computeLongestRoadServer(room, botId) || 0; } catch (_) { return 0; } })();
+        const wantLongestRoad = roadLenNow >= 4;
+        const roadWorthIt = best && (bs >= 11 || (wantLongestRoad && bs >= 8));
+        const hasSettlementNow = settlementTargets.length > 0;
+        if (roadWorthIt && !hasSettlementNow) {
             if (freeRoads > 0) return { event: 'sync-build', payload: { roomCode: room.code, type: 'road', data: { edgeKey: best } } };
-            // Платна: якщо плануємо село, залишаємо дерево/цеглу на саме село.
             const savingForSettlement = (myCounts.settlements + myCounts.cities) < 5 &&
                 (res.geese || 0) >= 1 && (res.water || 0) >= 1 &&
                 ((res.wood || 0) - COST.road.wood < COST.settlement.wood ||
                  (res.brick || 0) - COST.road.brick < COST.settlement.brick);
-            if (!savingForSettlement) {
+            const savingForCity = !!cityTarget && (res.stone || 0) >= 2 && (res.water || 0) >= 1;
+            if (!savingForSettlement && !savingForCity) {
                 return { event: 'sync-build', payload: { roomCode: room.code, type: 'road', data: { edgeKey: best } } };
             }
         }
     }
 
-    // 6) Карти розвитку
     // 6a) Лицар — лише якщо розбійник на власній території і є куди пересунути (пустеля)
     if (hasUnusedCard(room, botId, 'knight')) {
         const robberOnOwn = (() => {

@@ -24,6 +24,23 @@ mpClient.socket.on('resources-synced', (data) => {
         }
         pendingServerResources = null;
         if (data && data.resources && data.resources[myPlayerId]) {
+            if (!pendingResourceCollection && preRollResources) {
+                const next = data.resources[myPlayerId];
+                const collected = [];
+                for (const [res, newCount] of Object.entries(next)) {
+                    const gained = (newCount || 0) - ((preRollResources[res] || 0));
+                    if (gained > 0) {
+                        for (let i = 0; i < gained; i++) collected.push({ type: res, icon: RESOURCES[res].icon, name: RESOURCES[res].name });
+                    }
+                }
+                if (collected.length > 0) {
+                    preRollResources = null;
+                    gameState.resourceCards = { ...next };
+                    updateResourceCardsDisplay();
+                    showResourceNotification(collected);
+                    return;
+                }
+            }
             gameState.resourceCards = { ...data.resources[myPlayerId] };
             updateResourceCardsDisplay();
         }

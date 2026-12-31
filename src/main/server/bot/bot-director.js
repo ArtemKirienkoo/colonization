@@ -146,14 +146,14 @@ function createBotDirector({ rooms, registerHandlers }) {
             } catch (err) {
                 console.error('[bot-director] dispatch error', action.event, err && err.message);
             }
-            // Після кидка кубиків даємо гравцю дочекатись 3D-анімації (до ~3 с)
+            // Після кидка кубиків даємо гравцю дочекатись 3D-анімації
             // та вікна отриманих ресурсів, перш ніж бот почне дію/передасть хід.
             if (action.event === 'regular-dice-roll') {
-                rt.diceAnimUntil = now + 3200;
+                rt.diceAnimUntil = now + 2200;
                 rt.nextAt = Math.max(rt.nextAt, rt.diceAnimUntil);
             }
-            // Людський темп: 650–1300 мс між діями, щоб гравець усе бачив.
-            rt.nextAt = Math.max(rt.nextAt, now + 650 + Math.random() * 650);
+            // Темп між діями: помітний, але без зайвого зависання.
+            rt.nextAt = Math.max(rt.nextAt, now + 350 + Math.random() * 450);
         }
 
         // Очищення рантаймів для кімнат, яких уже немає
