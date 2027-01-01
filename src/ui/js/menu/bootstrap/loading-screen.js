@@ -44,10 +44,15 @@
         finished = true;
         clearInterval(moveTimer);
         renderProgress(100);
-        document.body.classList.remove('boot-loading');
         if (loadingScreen) {
-            loadingScreen.style.display = 'none';
-            setTimeout(() => loadingScreen.remove(), 30);
+            loadingScreen.classList.add('fade-out');
+            setTimeout(() => {
+                document.body.classList.remove('boot-loading');
+                loadingScreen.style.display = 'none';
+                loadingScreen.remove();
+            }, 650);
+        } else {
+            document.body.classList.remove('boot-loading');
         }
     }
 

@@ -361,6 +361,35 @@ function hasUnusedCard(room, botId, type) {
     return hand.find(c => c && c.type === type && !c.used);
 }
 
+function countUnusedCards(room, botId) {
+    return (room.devCardHands?.get(botId) || []).filter(c => c && !c.used).length;
+}
+
+function countCards(room, botId) {
+    return (room.devCardHands?.get(botId) || []).length;
+}
+
+function canBuyUsefulDevCard(room, botId, res) {
+    if (!canAfford(res, COST.dev) || !(room.devCardDeck?.length)) return false;
+
+    // Не перетворювати кожен хід на покупку карт. Карта корисна лише після
+    // того, як немає вигіднішого росту, і не більше двох невикористаних карт.
+    if (countUnusedCards(room, botId) >= 2) return false;
+    if (countCards(room, botId) >= 3) return false;
+
+    const mySettlements = [...room.buildings.values()].filter(b =>
+        b.playerId === botId && b.type === 'settlement'
+    ).length;
+    const myCities = [...room.buildings.values()].filter(b =>
+        b.playerId === botId && b.type === 'city'
+    ).length;
+
+    // Місто або село завжди важливіші за карту розвитку.
+    if (myCities < 4 && canAfford(res, COST.city)) return false;
+    if ((mySettlements + myCities) < 5 && canAfford(res, COST.settlement)) return false;
+    return true;
+}
+
 // Головна функція: повертає дію або null (чекати).
 function decide(room, botId) {
     if (!room || room.status === 'game-over' || room.winnerId) return null;
@@ -500,10 +529,9 @@ function decide(room, botId) {
         if (trade) return { event: 'game-action', payload: { roomCode: room.code, action: 'bank-trade', payload: { fromResource: trade.from, toResource: trade.to } } };
     }
 
-    // 5) Купити dev-карту до заповнення доріг: камінь/гуси/вода не конкурують з дорогами
-    //    (дерево/цегла), а карта дає VP/лицарів/ефекти — сильний хід.
+    // 5) Карта розвитку — лише резервний вибір, не постійна альтернатива будівництву.
     const deckCount = room.devCardDeck?.length || 0;
-    if (deckCount > 0 && canAfford(res, COST.dev)) {
+    if (deckCount > 0 && canBuyUsefulDevCard(room, botId, res)) {
         return { event: 'game-action', payload: { roomCode: room.code, action: 'buy-dev-card', payload: {} } };
     }
 
@@ -523,7 +551,9 @@ function decide(room, botId) {
         // або реальна гонка за найдовшою дорогою.
         const roadLenNow = (() => { try { return computeLongestRoadServer(room, botId) || 0; } catch (_) { return 0; } })();
         const wantLongestRoad = roadLenNow >= 4;
-        const roadWorthIt = best && (bs >= 11 || (wantLongestRoad && bs >= 8));
+        // Дорога має відкривати справді сильний фронтір або закривати медаль.
+        // Порогові значення вищі за попередні, тому бот не гуляє дорогою по периметру.
+        const roadWorthIt = best && (bs >= 14 || (wantLongestRoad && bs >= 11));
         const hasSettlementNow = settlementTargets.length > 0;
         if (roadWorthIt && !hasSettlementNow) {
             if (freeRoads > 0) return { event: 'sync-build', payload: { roomCode: room.code, type: 'road', data: { edgeKey: best } } };

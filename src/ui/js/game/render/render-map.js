@@ -349,9 +349,9 @@ function renderMap(data, canvas, hexSize) {
         const markerImg = (tintedBld && tintedBld.complete && tintedBld.naturalWidth > 0) ? tintedBld : (markerKey ? markerTextures[markerKey] : null);
         const useTintedBld = markerImg && (markerImg === tintedBld);
         if (markerImg && markerImg.complete && markerImg.naturalWidth > 0) {
-            const s = (bld.type === 'city') ? hexSize * 0.66 : hexSize * 0.56;
+            const s = hexSize * 0.56;
             const ar = markerImg.naturalHeight / markerImg.naturalWidth;
-            const w = s * (bld.type === 'city' ? 1.3 : 1.1);
+            const w = s * 1.1;
             const h = w * ar;
             // підкладка-тінь (все ще корисна)
             ctx.fillStyle = 'rgba(0,0,0,0.25)';

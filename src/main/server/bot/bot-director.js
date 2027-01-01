@@ -6,7 +6,7 @@
 
 const { decide } = require('./bot-ai');
 
-const TICK_MS = 550;
+const TICK_MS = 420;
 const MAX_ACTIONS_PER_SEGMENT = 18;
 
 class BotSocket {
@@ -72,7 +72,7 @@ function createBotDirector({ rooms, registerHandlers }) {
             console.error('[bot-director] failed to register handlers for', room.code, err);
             return null;
         }
-        const rt = { socket, botId, nextAt: Date.now() + 1400, sig: null, actions: 0, stuckUntil: 0, lastPhase: room.gamePhase, initialBuildHoldUntil: 0, diceAnimUntil: 0 };
+        const rt = { socket, botId, nextAt: Date.now() + 700, sig: null, actions: 0, stuckUntil: 0, lastPhase: room.gamePhase, initialBuildHoldUntil: 0, diceAnimUntil: 0 };
         runtime.set(room.code, rt);
         return rt;
     }
@@ -127,7 +127,7 @@ function createBotDirector({ rooms, registerHandlers }) {
             }
 
             if (!action) {
-                rt.nextAt = now + 500;
+                rt.nextAt = now + 260;
                 continue;
             }
 
@@ -149,11 +149,11 @@ function createBotDirector({ rooms, registerHandlers }) {
             // Після кидка кубиків даємо гравцю дочекатись 3D-анімації
             // та вікна отриманих ресурсів, перш ніж бот почне дію/передасть хід.
             if (action.event === 'regular-dice-roll') {
-                rt.diceAnimUntil = now + 2200;
+                rt.diceAnimUntil = now + 1600;
                 rt.nextAt = Math.max(rt.nextAt, rt.diceAnimUntil);
             }
             // Темп між діями: помітний, але без зайвого зависання.
-            rt.nextAt = Math.max(rt.nextAt, now + 350 + Math.random() * 450);
+            rt.nextAt = Math.max(rt.nextAt, now + 180 + Math.random() * 220);
         }
 
         // Очищення рантаймів для кімнат, яких уже немає

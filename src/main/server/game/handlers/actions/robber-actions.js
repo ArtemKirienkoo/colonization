@@ -54,7 +54,9 @@ function handlePlaceRobberAction(ctx) {
             room.robber = {
                 hexKey: payload.hexKey,
                 placedBy: socket.id,
-                color: targetResource === 'desert' ? 'purple' : robberPlayer.color
+                color: targetResource === 'desert'
+                    ? 'purple'
+                    : (robberPlayer?.color || 'purple')
             };
 
             if (isKnightMove) {
@@ -75,7 +77,11 @@ function handlePlaceRobberAction(ctx) {
             if (!room.playerResources.has(socket.id)) {
                 room.playerResources.set(socket.id, { wood: 0, brick: 0, geese: 0, water: 0, stone: 0 });
             }
-            for (const victimId of victimIds) {
+            const victimCandidates = [...victimIds];
+            const victimId = victimCandidates.length
+                ? victimCandidates[crypto.randomInt(victimCandidates.length)]
+                : null;
+            if (victimId) {
                 if (!room.playerResources.has(victimId)) {
                     room.playerResources.set(victimId, { wood: 0, brick: 0, geese: 0, water: 0, stone: 0 });
                 }
@@ -84,7 +90,7 @@ function handlePlaceRobberAction(ctx) {
                 const toResources = room.playerResources.get(socket.id);
                 const totalResources = RESOURCE_TYPES.reduce((sum, type) => sum + (fromResources[type] || 0), 0);
                 const availableResources = RESOURCE_TYPES.filter(type => fromResources[type] > 0);
-                const stolenResource = totalResources >= 7 && availableResources.length
+                const stolenResource = availableResources.length
                     ? availableResources[crypto.randomInt(availableResources.length)]
                     : null;
 
@@ -99,7 +105,7 @@ function handlePlaceRobberAction(ctx) {
                     toPlayerId: socket.id,
                     resource: stolenResource,
                     success: stolenResource !== null,
-                    hasEnoughCards: totalResources >= 7,
+                    hasEnoughCards: true,
                     playerId: socket.id
                 };
                 io.to(socket.id).emit('resource-stolen', stolenPayload);

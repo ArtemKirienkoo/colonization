@@ -395,9 +395,9 @@
         .build-btn .btn-icon { font-size: 1.1em; width: 26px; height: 22px; display: flex; align-items: center; justify-content: center; position: relative; }
         .btn-icon.road-icon-s { display: flex; align-items: center; justify-content: center; width: 26px; height: 22px; background: url('../../assets/textures/markers/marker-road.png') no-repeat center / contain; }
         .btn-icon.road-icon-s::before, .btn-icon.road-icon-s::after { display: none; }
-        .btn-icon.house-icon-s { position: relative; width: 26px; height: 22px; background: url('../../assets/textures/markers/marker-settlement.png') no-repeat center / contain; }
+        .btn-icon        .house-icon-s { position: relative; width: 26px; height: 22px; background: url('../../assets/textures/markers/marker-settlement.png') no-repeat center / contain; }
         .btn-icon.house-icon-s::before, .btn-icon.house-icon-s::after, .btn-icon.house-icon-s-details { display: none; }
-        .btn-icon.city-icon-s { position: relative; width: 26px; height: 22px; background: url('../../assets/textures/markers/marker-settlement.png') no-repeat center / contain; }
+        .btn-icon.city-icon-s { position: relative; width: 26px; height: 22px; background: url('../../assets/textures/markers/marker-castle.png') no-repeat center / contain; }
         .btn-icon.city-icon-s::before, .btn-icon.city-icon-s::after { display: none; }
         .btn-icon.cancel-icon-s { font-size: 1.2em; color: #e74c3c; }
 
@@ -1160,7 +1160,7 @@
        п.11: ще ширша (68 → 82px) під більший флажок і аватар 44px. */
     .turn-order-item::before {
         left: 0;
-        width: 90px;
+        width: 108px;
         background-image: var(--flag-emblem);
         background-size: contain;
         background-position: center;
@@ -1169,7 +1169,7 @@
     /* Правий шар — банер, розтягується на решту картки (п.7: зсунуто під ширшу емблему;
        п.11: зсунуто під емблему 82px) */
     .turn-order-item::after {
-        left: 78px;
+        left: 96px;
         right: 0;
         background-image: var(--flag-banner);
         background-size: 100% 100%;
@@ -1184,7 +1184,7 @@
     /* Нік — вертикально по ЦЕНТРУ текстури флажка (п.8: центруємо по центру рядка,
        align-items: center замість baseline — baseline зсував текст відносно центру),
        ліворуч на банері. П.7: підпис правіше (64 → 70px) під ширшу емблему. */
-    .turn-order-label { position: absolute !important; left: 96px !important; right: 92px !important; top: 47% !important; transform: translateY(-50%) !important; display: flex !important; justify-content: center; align-items: center; font-size: 1.0em; line-height: 1; gap: 5px !important; white-space: nowrap; z-index: 1; text-align: center; }
+    .turn-order-label { position: absolute !important; left: 116px !important; right: 92px !important; top: 50% !important; transform: translateY(-50%) !important; display: flex !important; justify-content: center; align-items: center; font-size: 1.0em; line-height: 1; gap: 5px !important; white-space: nowrap; z-index: 1; text-align: center; }
     .turn-order-name { max-width: 148px; font-size: 0.85em; color: #fff !important; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .turn-order-sep { display: none !important; }
     /* Кількість ПО — прям на ПРАВІЙ стороні флажка (пункт 4), по центру висоти;
@@ -1202,11 +1202,11 @@
            П.12: аватар більший (28 → 36px), під нього збільшено всю картку.
            п.11: аватар ще більший (36 → 44px), емблема 82px → left 19px. */
         position: absolute !important;
-        left: 12px !important;
+        left: 14px !important;
         top: 50% !important;
         transform: translateY(-50%) !important;
-        width: 66px !important;
-        height: 66px !important;
+        width: 54px !important;
+        height: 54px !important;
         flex-shrink: 0;
         background-size: 100% 100% !important;
         background-position: center !important;
