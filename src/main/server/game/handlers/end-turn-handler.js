@@ -15,9 +15,10 @@ socket.on('end-turn', (data = {}) => {
                 socket.emit('action-error', { message: 'Зараз не ваш хід!' });
                 return;
             }
-            if (!room.turnState.diceRolled || room.turnState.robberMovePending ||
+            if (!room.turnState.diceRolled || room.turnState.actionsLocked ||
+                room.turnState.resourcePayoutPending || room.turnState.robberMovePending ||
                 (room.pendingKnightCards && room.pendingKnightCards.has(socket.id))) {
-                socket.emit('action-error', { message: 'Спочатку завершіть кидок і розмістіть розбійника!' });
+                socket.emit('action-error', { message: 'Зачекайте завершення кидка й видачі ресурсів та розмістіть розбійника!' });
                 return;
             }
             if (room.freeRoads) room.freeRoads.set(socket.id, 0);

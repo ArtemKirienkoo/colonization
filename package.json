@@ -7,12 +7,12 @@
   "scripts": {
     "start": "electron .",
     "start:server": "node src/main/server/index.js",
-    "start:host": "node src/main/server/index.js & electron . --use-http-server",
-    "start:cloud": "CLOUD=true node src/main/server/index.js",
+    "start:host": "node scripts/start-host.js",
+    "start:cloud": "node scripts/start-cloud.js",
     "test": "node --test",
     "build": "electron-builder build --win --dir && node scripts/apply-fuses.js && electron-builder build --win",
     "build:dir": "electron-builder build --win --dir",
-    "pack": "electron-packager . Colonization --platform=win32 --arch=x64 --out=dist --overwrite --no-prune --ignore=dist --ignore=src.main.server"
+    "pack": "electron-builder build --win --dir"
   },
   "build": {
     "appId": "com.colonization.game",
@@ -79,7 +79,11 @@
     "@electron/fuses": "^2.1.3",
     "acorn": "^8.19.0",
     "electron": "^45.8.2",
-    "electron-builder": "^26.18.0",
-    "electron-packager": "^17.1.2"
+    "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "minimatch": "^11.0.33",
+    "semver": "^7.8.6",
+    "tar": "^8.2.4"
   }
 }

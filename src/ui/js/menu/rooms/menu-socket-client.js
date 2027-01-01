@@ -1,7 +1,5 @@
 async function getSelectedServerUrl() {
-            // Cloud-only multiplayer - always use the cloud server
-            console.log('Using cloud server URL');
-            return 'https://colonization.onrender.com';
+            return getGameServerUrl();
         }
 ;
 function initMultiplayer(serverUrl) {

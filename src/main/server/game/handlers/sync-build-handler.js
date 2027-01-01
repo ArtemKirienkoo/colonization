@@ -194,14 +194,15 @@ socket.on('sync-build', (payload = {}) => {
             syncResourcesToRoom(roomCode, room);
         }
 
-        // Store building with player info for validation
-        room.buildings.set(key, {
+        // Store and broadcast only server-validated building fields.
+        const building = {
             playerId: socket.id,
             color: player.color,
-            type: type,
-            edgeKey: data.edgeKey,
-            vertexKey: data.vertexKey
-        });
+            type
+        };
+        if (type === 'road') building.edgeKey = key;
+        else building.vertexKey = key;
+        room.buildings.set(key, building);
         if (isFreeRoad) {
             room.freeRoads.set(socket.id, playerFreeRoads - 1);
         }
@@ -218,9 +219,9 @@ socket.on('sync-build', (payload = {}) => {
         io.to(roomCode).emit('building-synced', {
             type,
             data: {
-                ...data,
                 playerId: socket.id,
-                color: player.color
+                color: player.color,
+                ...(type === 'road' ? { edgeKey: key } : { vertexKey: key })
             },
             buildings: getBuildingsArray(room)
         });

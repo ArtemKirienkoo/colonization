@@ -12,7 +12,7 @@ services:
     plan: free
     buildCommand: npm ci --omit=dev && npm test
     startCommand: node src/main/server/index.js
-    healthCheckPath: /health
+    healthCheckPath: /ready
     autoDeploy: true
     envVars:
       - key: NODE_ENV

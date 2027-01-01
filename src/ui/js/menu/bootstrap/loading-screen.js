@@ -11,14 +11,15 @@
 
     const fillEl = document.getElementById('serverProgressFill');
     const percentEl = document.getElementById('serverLoadingPercent');
-    const SERVER_URL = 'https://colonization.onrender.com';
-    // Render free cold start 30-60s. We wait for a real response, but with no
-    // artificial delays and no aborting of the wake-up request.
+    const messageEl = document.getElementById('serverLoadingMessage');
+    const retryButton = document.getElementById('serverLoadingRetry');
+    const continueButton = document.getElementById('serverLoadingContinue');
     const SERVER_TIMEOUT_MS = 75000;
 
     let progress = 0;
     let target = 10;
     let finished = false;
+    let activeAttempt = 0;
     const startedAt = Date.now();
 
     function renderProgress(p) {
@@ -39,11 +40,16 @@
         renderProgress();
     }, 40);
 
-    function finish() {
+    function finish(serverReady = true) {
         if (finished) return;
         finished = true;
         clearInterval(moveTimer);
-        renderProgress(100);
+        if (retryButton) retryButton.hidden = true;
+        if (continueButton) continueButton.hidden = true;
+        if (messageEl) {
+            messageEl.textContent = serverReady ? 'Сервер готовий' : 'Запущено офлайн';
+        }
+        if (serverReady) renderProgress(100);
         if (loadingScreen) {
             loadingScreen.classList.add('fade-out');
             setTimeout(() => {
@@ -56,19 +62,51 @@
         }
     }
 
-    // Single wake-up request (NOT aborted) - aborting would cancel Render wake.
-    // no-cors: we only need to know the server responded at network level.
-    const wake = fetch(SERVER_URL, { method: 'GET', mode: 'no-cors', cache: 'no-store' })
-        .then(() => true)
-        .catch(() => false);
+    function showFailure() {
+        if (finished) return;
+        if (messageEl) messageEl.textContent = 'Не вдалося підключитися до сервера.';
+        if (retryButton) retryButton.hidden = false;
+        if (continueButton) continueButton.hidden = false;
+    }
 
-    const timeout = new Promise(resolve => setTimeout(() => resolve(false), SERVER_TIMEOUT_MS));
+    function checkServer(attempt) {
+        if (finished) return;
+        if (messageEl) messageEl.textContent = 'Підключення до сервера...';
+        if (retryButton) retryButton.hidden = true;
+        if (continueButton) continueButton.hidden = true;
 
-    Promise.race([wake, timeout]).then(() => finish());
+        const healthUrl = new URL('/ready', getGameServerUrl()).href;
+        const wake = fetch(healthUrl, { method: 'GET', cache: 'no-store' })
+            .then(response => response.ok)
+            .catch(() => false);
+        let timeoutId;
+        const timeout = new Promise(resolve => {
+            timeoutId = setTimeout(() => resolve(false), SERVER_TIMEOUT_MS);
+        });
+
+        Promise.race([wake, timeout]).then(ready => {
+            clearTimeout(timeoutId);
+            if (attempt !== activeAttempt || finished) return;
+            if (ready) finish();
+            else showFailure();
+        });
+        wake.then(ready => {
+            if (ready && attempt === activeAttempt && !finished) finish();
+        });
+    }
+
+    if (retryButton) {
+        retryButton.addEventListener('click', () => {
+            activeAttempt++;
+            checkServer(activeAttempt);
+        });
+    }
+    if (continueButton) continueButton.addEventListener('click', () => finish(false));
+
+    checkServer(activeAttempt);
 })();
 ;
-const CLOUD_SERVER_URL = sessionStorage.getItem('serverUrl') || 'https://colonization.onrender.com';
-;
 setInterval(() => {
-    try { fetch(CLOUD_SERVER_URL, { mode: 'no-cors', cache: 'no-store' }); } catch (_) {}
+    fetch(new URL('/ready', getGameServerUrl()).href, { cache: 'no-store' })
+        .catch(error => console.warn('Server keep-alive failed:', error.message));
 }, 4 * 60 * 1000);

@@ -74,7 +74,8 @@ function createWindow() {
     // або file:// як фолбек коли сервер не запущено (автономний режим).
     const useHttpServer = process.argv.includes('--use-http-server');
     if (useHttpServer) {
-        mainWindow.loadURL('http://localhost:3000/splash.html');
+        const port = Number.parseInt(process.env.PORT, 10) || 3000;
+        mainWindow.loadURL(`http://localhost:${port}/splash.html`);
     } else {
         mainWindow.loadFile(path.join(__dirname, '..', 'ui', 'splash.html'));
     }

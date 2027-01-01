@@ -1,0 +1,12 @@
+.git
+.github
+.vscode
+node_modules
+dist
+AI
+*.log
+.env
+.env.*
+!.env.example
+PROJECT_DEFICIENCIES_FULL_ANALYSIS.txt
+_proj_tree.txt

@@ -7,6 +7,7 @@ const http = require('http');
 const socketIo = require('socket.io');
 const path = require('path');
 const { storageState } = require('../auth/storage-state');
+const { isAllowedOrigin } = require('./origin-policy');
 
 function createSocketServer() {
 const app = express();
@@ -46,8 +47,18 @@ const server = http.createServer(app);
 
 const io = socketIo(server, {
         cors: {
-            origin: true,
+            origin: (origin, callback) => {
+                if (isAllowedOrigin(origin)) {
+                    callback(null, true);
+                    return;
+                }
+                callback(new Error('Origin not allowed'));
+            },
             methods: ['GET', 'POST']
+        },
+        allowRequest: (request, callback) => {
+            const origin = request.headers.origin;
+            callback(null, isAllowedOrigin(origin));
         },
         pingInterval: 15000, // Send ping every 15s to keep connection alive
         pingTimeout: 30000,  // Consider connection dead after 30s without pong
@@ -61,6 +72,8 @@ const io = socketIo(server, {
 
     // Health-check endpoint for monitoring (before static handlers)
     app.get('/health', (req, res) => {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Cache-Control', 'no-store');
         res.json({ status: 'ok' });
     });
 
@@ -68,15 +81,27 @@ const io = socketIo(server, {
     // Якщо Mongo не налаштована (локальний режим без MONGODB_URI) — ready.
     app.get('/ready', async (req, res) => {
         const col = storageState.accountsCollection;
-        if (!col) return res.json({ status: 'ready', mongo: 'disabled' });
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Cache-Control', 'no-store');
+        if (!col) {
+            if (process.env.MONGODB_URI) {
+                return res.status(503).json({ status: 'not-ready', mongo: 'down' });
+            }
+            return res.json({ status: 'ready', mongo: 'disabled' });
+        }
+        let timeoutId;
         try {
             await Promise.race([
                 col.estimatedDocumentCount(),
-                new Promise((_, reject) => setTimeout(() => reject(new Error('mongo timeout')), 2500))
+                new Promise((_, reject) => {
+                    timeoutId = setTimeout(() => reject(new Error('mongo timeout')), 2500);
+                })
             ]);
             return res.json({ status: 'ready', mongo: 'up' });
         } catch (e) {
             return res.status(503).json({ status: 'not-ready', mongo: 'down' });
+        } finally {
+            clearTimeout(timeoutId);
         }
     });
 

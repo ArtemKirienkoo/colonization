@@ -482,6 +482,7 @@ function decide(room, botId) {
     if (!room.turnState?.diceRolled) {
         return { event: 'regular-dice-roll', payload: { roomCode: room.code, playerId: botId } };
     }
+    if (room.turnState.actionsLocked || room.turnState.resourcePayoutPending) return null;
 
     const freeRoads = room.freeRoads?.get(botId) || 0;
     const myBuildings = [...room.buildings.values()].filter(b => b.playerId === botId);

@@ -4,6 +4,25 @@ const { accountSessions } = require('./account-sessions');
 const { ACCOUNT_SESSION_TTL_MS, MAX_ACCOUNT_SESSIONS, isHashedPassword, hashPassword } = require('./auth-crypto');
 
 const MONGODB_URI = process.env.MONGODB_URI || '';
+const MONGO_RETRY_BASE_DELAY_MS = 2000;
+const MONGO_RETRY_MAX_DELAY_MS = 60000;
+let mongoRetryAttempt = 0;
+let mongoRetryTimer = null;
+let initializationPromise = null;
+
+function scheduleMongoRetry() {
+    if (!MONGODB_URI || mongoRetryTimer) return;
+    const delay = Math.min(MONGO_RETRY_BASE_DELAY_MS * (2 ** mongoRetryAttempt), MONGO_RETRY_MAX_DELAY_MS);
+    mongoRetryAttempt++;
+    console.warn(`[auth] Retrying MongoDB initialization in ${Math.round(delay / 1000)}s.`);
+    mongoRetryTimer = setTimeout(() => {
+        mongoRetryTimer = null;
+        initAccountsStorage().catch(error => {
+            console.error('[auth] MongoDB retry failed:', error.message);
+        });
+    }, delay);
+    if (typeof mongoRetryTimer.unref === 'function') mongoRetryTimer.unref();
+}
 
 async function generateRandomNick() {
     const letters = 'abcdefghijklmnopqrstuvwxyz';
@@ -24,15 +43,11 @@ async function generateRandomNick() {
     return 'player' + Date.now().toString(36);
 }
 
-async function initAccountsStorage(options = {}) {
-    if (options && options.accountsCollection) {
-        storageState.accountsCollection = options.accountsCollection;
-        return;
-    }
-    if (!MONGODB_URI) return;
+async function connectAndInitializeAccountsStorage() {
+    let client;
     try {
         const { MongoClient } = require('mongodb');
-        const client = new MongoClient(MONGODB_URI);
+        client = new MongoClient(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
         await client.connect();
         storageState.accountsCollection = client.db('colonization').collection('accounts');
         console.log('[auth] Connected to MongoDB Atlas - accounts are stored PERMANENTLY');
@@ -98,18 +113,55 @@ async function initAccountsStorage(options = {}) {
                 console.log('[auth] Hashed legacy plaintext password for:', a.login);
             }
         }
-        // Унікальний індекс: email (потрібен для відновлення пароля). Sparse — бо поле є не в всіх.
-        try { await storageState.accountsCollection.createIndex({ email: 1 }, { unique: true, sparse: true }); } catch (_) {}
-        // Індекси для частих авторизованих запитів (id — кожна auth/social операція,
-        // login — вхід, nick — друзі/пошук). Унікальність nick закриває race у перевірці
-        // на рівні застосунку; якщо в історії вже є дублікати, індекс не створиться (не фатально).
-        try { await storageState.accountsCollection.createIndex({ id: 1 }, { unique: true }); } catch (_) {}
-        try { await storageState.accountsCollection.createIndex({ login: 1 }, { unique: true }); } catch (_) {}
-        try { await storageState.accountsCollection.createIndex({ nick: 1 }); } catch (_) {}
+        const indexes = [
+            [{ email: 1 }, { unique: true, sparse: true }, 'email'],
+            [{ id: 1 }, { unique: true }, 'id'],
+            [{ login: 1 }, { unique: true }, 'login'],
+            [{ nick: 1 }, {}, 'nick']
+        ];
+        for (const [keys, options, name] of indexes) {
+            try {
+                await storageState.accountsCollection.createIndex(keys, options);
+            } catch (error) {
+                console.warn(`[auth] Could not create ${name} index:`, error.message);
+            }
+        }
     } catch (e) {
-        console.error('[auth] MongoDB connection FAILED, falling back to local JSON:', e.message);
+        if (client) {
+            try {
+                await client.close();
+            } catch (closeError) {
+                console.error('[auth] Failed to close MongoDB client:', closeError.message);
+            }
+        }
         storageState.accountsCollection = null;
+        throw e;
     }
+}
+
+function initAccountsStorage(options = {}) {
+    if (options && options.accountsCollection) {
+        if (mongoRetryTimer) clearTimeout(mongoRetryTimer);
+        mongoRetryTimer = null;
+        mongoRetryAttempt = 0;
+        storageState.accountsCollection = options.accountsCollection;
+        return Promise.resolve();
+    }
+    if (!MONGODB_URI) return Promise.resolve();
+    if (initializationPromise) return initializationPromise;
+
+    initializationPromise = connectAndInitializeAccountsStorage()
+        .then(() => {
+            mongoRetryAttempt = 0;
+        })
+        .catch(error => {
+            scheduleMongoRetry();
+            throw error;
+        })
+        .finally(() => {
+            initializationPromise = null;
+        });
+    return initializationPromise;
 }
 
 async function findAccountByEmail(email) {

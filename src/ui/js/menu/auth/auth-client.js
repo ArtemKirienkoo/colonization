@@ -2,7 +2,7 @@ let authSocket = null;
 ;
 function getAuthSocket() {
             if (authSocket && authSocket.connected) return authSocket;
-            const serverUrl = sessionStorage.getItem('serverUrl') || 'https://colonization.onrender.com';
+            const serverUrl = getGameServerUrl();
             authSocket = io(serverUrl, { transports: ['websocket', 'polling'] });
             // Повідомляємо сервер, що акаунт в мережі (для статусів у списку друзів)
             authSocket.on('connect', () => {

@@ -19,7 +19,7 @@ function initMultiplayer() {
     registerMultiplayerHandlers(mpClient);
 
     // Get server URL from sessionStorage (set in splash.html)
-    const serverUrl = sessionStorage.getItem('serverUrl') || 'https://colonization.onrender.com';
+    const serverUrl = getGameServerUrl();
     console.log('Connecting to server:', serverUrl);
 
     return mpClient.connect(serverUrl)
@@ -73,7 +73,7 @@ function initMatchmakingGame(urlParams) {
     mpClient = new MultiplayerClient();
     registerMultiplayerHandlers(mpClient);
 
-    const serverUrl = sessionStorage.getItem('serverUrl') || 'https://colonization.onrender.com';
+    const serverUrl = getGameServerUrl();
     const roomCodeFromUrl = urlParams.code || sessionStorage.getItem('matchmakingRoomCode');
 
     return mpClient.connect(serverUrl)

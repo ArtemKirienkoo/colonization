@@ -31,7 +31,8 @@ socket.on('regular-dice-roll', (data = {}) => {
         
         // Mark that dice has been rolled
         room.turnState.diceRolled = true;
-        room.turnState.actionsLocked = false;
+        room.turnState.actionsLocked = total !== 7;
+        room.turnState.resourcePayoutPending = total !== 7;
         room.turnState.lastRoll = total;
         // При сумі 7 розбійник має бути переміщений (замість видобутку ресурсів),
         // тому сервер блокує дії, доки не надійде place-robber.
@@ -98,6 +99,9 @@ socket.on('regular-dice-roll', (data = {}) => {
                 }
                 if (totalGained > 0) resourceUpdates[playerId] = { ...playerRes };
             }
+
+            room.turnState.resourcePayoutPending = false;
+            room.turnState.actionsLocked = false;
 
             for (const [pid, ownTotals] of Object.entries(resourceUpdates)) {
                 io.to(pid).emit('collect-resources', {

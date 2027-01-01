@@ -1,0 +1,1273 @@
+        :root {
+            --ui-window: url('../../../assets/textures/ui-window.png');
+            --ui-button: url('../../../assets/textures/ui-button.png');
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+
+        /* ===== TITLE FONT =====
+           Ruslan Display (OFL) — декоративний «дереворитний» шрифт з підтримкою
+           кирилиці та латиниці, під стилістику гри (замок/старовинна карта).
+           Файл локальний: гра виглядає однаково й без інтернету. */
+        @font-face {
+            font-family: 'Ruslan Display';
+            font-style: normal;
+            font-weight: 400;
+            font-display: swap;
+            src: url('../../../assets/fonts/RuslanDisplay-Regular.ttf') format('truetype');
+        }
+
+        /* ===== CUSTOM CURSOR =====
+           Натрілки з атласу (assets/textures/cursors/, нарізані tools/make-cursor.js):
+           cursor-gold — звичайний, cursor-gold-hover — із золотим ореолом на
+           інтерактивних елементах, cursor-gray — на заблокованих.
+           Числа після url() — hotspot (вістря натрілки) у пікселях файлу.
+           Натрілка в усіх трьох файлах однакового розміру (36px) і ОДНАКОВИЙ
+           канвас (43×50, hotspot 8 7; у срібної 9 7 — її вістря на 1px правіше),
+           тому вказівка не з'їжджає при переході між станами і Chromium не
+           перевиділяє спрайт іншого розміру — раніше саме це лишало «силуети»
+           курсора на кнопках. */
+        html { cursor: url('../../../assets/textures/cursors/cursor-gold.png') 8 7, auto !important; }
+        body, body * { cursor: inherit !important; }
+        /* Hover: золота натрілка з ореолом на інтерактивних елементах.
+           Другий url() у списку — фолбек: якщо варіант стану ще не готовий,
+           Chromium покаже базову золоту натрілку, а не системний курсор /
+           білу руку (вони «блимали» поверх гри при наведенні). */
+        button, .menu-btn, .mode-btn, .back-btn, .room-item, .yop-res-option, .primary, .secondary, .exit-btn, .volume-slider-container input[type="range"] {
+            cursor: url('../../../assets/textures/cursors/cursor-gold-hover.png') 8 7, url('../../../assets/textures/cursors/cursor-gold.png') 8 7, pointer !important;
+        }
+        /* Disabled: срібна натрілка (той самий принцип із фолбеком) */
+        .menu-btn[disabled], button[disabled], .disabled, .buy-dev-btn.disabled {
+            cursor: url('../../../assets/textures/cursors/cursor-gray.png') 9 7, url('../../../assets/textures/cursors/cursor-gold.png') 8 7, not-allowed !important;
+        }
+        body {
+            background: #0d1b2a;
+            min-height: 100vh;
+            /* Єдиний шрифт UI = шрифт текста на кам'яних кнопках, з їхнім
+               характерним стилем: напівжирний, теплий відтінок, темна тінь. */
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            font-weight: 600;
+            color: #f7f0dc;
+            text-shadow: 1px 2px 4px rgba(0, 0, 0, 0.85), 0 0 10px rgba(0, 0, 0, 0.35);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+        }
+        /* Винятки: відсотки на екрані загрузки малюють власну тінь фільтром —
+           загальна тінь текста їм шкодить; у полях вводу тінь знижує
+           читабельність. Назви гри тут більше немає — вона картинка. */
+        .loading-status-percent,
+        input, textarea, select {
+            text-shadow: none;
+        }
+        /* ===== ANIMATED MENU BACKGROUND (відео-луп із асетів користувача) — 100% екрана ===== */
+        .bg-video {
+            position: fixed;
+            top: 50%; left: 50%;
+            width: 100vw;
+            height: 100vh;
+            min-width: 100vw;
+            min-height: 100vh;
+            transform: translate(-50%, -50%) scale(1.1);
+            object-fit: cover;
+            z-index: 0;
+            filter: brightness(0.92);
+        }
+        /* Dark vignette so buttons/text pop */
+        .bg-vignette {
+            position: fixed;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            z-index: 1;
+            pointer-events: none;
+            background: radial-gradient(ellipse at center, rgba(0,0,0,0) 40%, rgba(0,0,0,0.55) 100%),
+                        linear-gradient(to bottom, rgba(13,27,42,0.25) 0%, rgba(13,27,42,0.45) 100%);
+        }
+        /* ===== MATCHMAKING LOADING DOTS ===== */
+        @keyframes loadingDot {
+            0%, 80%, 100% { opacity: 0.3; transform: scale(0.8); }
+            40% { opacity: 1; transform: scale(1.2); }
+        }
+        .loading-dots .dot {
+            display: inline-block;
+            animation: loadingDot 1.4s infinite ease-in-out both;
+        }
+        .loading-dots .dot:nth-child(1) { animation-delay: -0.32s; }
+        .loading-dots .dot:nth-child(2) { animation-delay: -0.16s; }
+        .loading-dots .dot:nth-child(3) { animation-delay: 0s; }
+
+        .main-content {
+            position: relative;
+            z-index: 2;
+            text-align: center;
+            padding: 40px;
+        }
+        /* Назва гри — текстура assets/textures/menu/game-title.png (нарізана
+           tools/make-title.js: підрізані прозорі поля, пропорція 1600×251).
+           Розмір задає width, висота — авто; drop-shadow лишає об'єм і тепле
+           сяйво, як було у текстової версії з градієнтом. */
+        .logo {
+            display: block;
+            width: min(780px, 72vw);
+            height: auto;
+            /* картинка — блок, а .main-content це звичайний блок із text-align:
+               center (він центрує лише інлайн-вміст), тому центруємо полями */
+            margin-left: auto;
+            margin-right: auto;
+            margin-top: -46px;      /* назва ще вище */
+            margin-bottom: 24px;
+            /* drop-shadow (а не text-shadow): малюється ПОВЕРХ готового малюнка,
+               дає глибину + тепле сяйво навколо літер */
+            filter: drop-shadow(0 4px 7px rgba(0, 0, 0, 0.6)) drop-shadow(0 0 26px rgba(242, 207, 126, 0.3));
+        }
+        .title {
+            font-size: 2.5em;
+            margin-bottom: 10px;
+            color: #f39c12;
+            letter-spacing: 3px;
+        }
+        .subtitle {
+            font-size: 1.2em;
+            color: #888;
+            margin-bottom: 40px;
+        }
+        .menu-buttons {
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            margin-bottom: 30px;
+        }
+        /* Єдина нова кнопка для головного меню. */
+        .menu-btn {
+            width: fit-content; /* не розтягуємо камінь — розмір по контенту */
+            margin-left: auto;
+            margin-right: auto;
+            padding: 21px 54px;
+            font-size: 1.25em;
+            border: none;
+            border-radius: 0;
+            cursor: pointer;
+            font-weight: 700;
+            letter-spacing: 1px;
+            transition: all 0.25s;
+            min-width: 290px;
+            color: #f7f0dc;
+            text-shadow: 1px 2px 4px rgba(0,0,0,0.95), 0 0 10px rgba(0,0,0,0.5);
+            /* Єдина нова кнопка для головного меню. */
+            background: var(--ui-button) center / contain no-repeat !important;
+            background-color: transparent !important;
+            -webkit-mask-image: none !important;
+            mask-image: none !important;
+            /* Пункт 5: без тіні-підкладки — вона малювала прозорий прямокутник
+               навколо текстурованої кнопки (тінь у формі боксу, а не кнопки) */
+            box-shadow: none;
+        }
+        .menu-btn:hover {
+            transform: translateY(-3px);
+            filter: brightness(1.07) saturate(1.08);
+            box-shadow: none;
+            color: #fff;
+        }
+        .menu-btn:active {
+            transform: translateY(1px);
+            filter: brightness(0.94);
+            box-shadow: none;
+        }
+        .menu-btn.primary:hover {
+            filter: brightness(1.12) saturate(1.1);
+        }
+        .menu-btn.exit-btn:hover {
+            filter: brightness(1.12) saturate(1.1);
+        }
+        /* Disabled state */
+        .menu-btn[disabled] {
+            opacity: 0.5;
+            cursor: not-allowed;
+            filter: grayscale(0.6);
+        }
+        .menu-btn[disabled]:hover {
+            transform: none;
+            filter: grayscale(0.6);
+            box-shadow: none;
+        }
+        .version {
+            font-size: 0.9em;
+            color: #666;
+            margin-top: 20px;
+        }
+
+        /* ===== SERVER LOADING SCREEN (початковий екран загрузки сервера) ===== */
+        #serverLoadingScreen {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 4000;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            /* назва гри трохи нижче центру екрана */
+            padding-top: 14vh;
+            background: transparent;
+            transition: opacity 0.7s ease;
+        }
+        #serverLoadingScreen.fade-out {
+            opacity: 0;
+            pointer-events: none;
+        }
+        /* Та сама назва, що й у меню — текстура game-title.png, не текст */
+        .loading-logo {
+            display: block;
+            width: min(700px, 70vw);
+            height: auto;
+            margin-bottom: 50px;
+            filter: drop-shadow(0 4px 7px rgba(0, 0, 0, 0.6)) drop-shadow(0 0 26px rgba(242, 207, 126, 0.3));
+            animation: loadingLogoPulse 2.5s infinite ease-in-out;
+        }
+        @keyframes loadingLogoPulse {
+            0%, 100% { transform: scale(1); opacity: 0.95; }
+            50% { transform: scale(1.03); opacity: 1; }
+        }
+        .progress-track {
+            position: relative;
+            width: min(560px, 72vw);
+            height: 20px;
+            border-radius: 10px;
+            /* Дерев'яна опалубка: темний брус + подвійна обводка (темний кант + бронза) */
+            background: linear-gradient(180deg, #3c2812, #1f1206);
+            border: 2px solid #8a5a24;
+            box-shadow:
+                0 0 0 2px rgba(30, 18, 6, 0.8),
+                inset 0 2px 6px rgba(0, 0, 0, 0.8),
+                0 6px 18px rgba(0, 0, 0, 0.55);
+            overflow: visible; /* ромби-орнаменти виступають за межі треку */
+        }
+        /* Золоті ковані ромби-заклепки по обох краях бруса */
+        .progress-track::before,
+        .progress-track::after {
+            content: '';
+            position: absolute;
+            top: 50%;
+            left: 0;
+            width: 13px;
+            height: 13px;
+            transform: translate(-50%, -50%) rotate(45deg);
+            background: linear-gradient(135deg, #f6e2a0, #d9a441 55%, #8a5a24);
+            border: 2px solid #5c3a10;
+            box-shadow: 0 0 10px rgba(242, 207, 126, 0.45), inset 0 0 3px rgba(255, 255, 255, 0.5);
+            z-index: 2;
+        }
+        .progress-track::after { left: 100%; }
+        .progress-fill {
+            height: 100%;
+            width: 0%;
+            border-radius: 9px;
+            /* Коване золото: сегментні «зарубки» + старий золотий градієнт */
+            background:
+                repeating-linear-gradient(90deg, rgba(110, 74, 21, 0.35) 0 2px, transparent 2px 14px),
+                linear-gradient(180deg, #fdf6d8, #f2cf7e 30%, #d9a441 60%, #9a6a1f 100%);
+            box-shadow: 0 0 15px rgba(242, 207, 126, 0.55), inset 0 1px 2px rgba(255, 255, 255, 0.55);
+            transition: width 0.25s ease-out;
+            position: relative;
+            overflow: hidden;
+        }
+        .progress-fill::after {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            bottom: 0;
+            right: 0;
+            background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+            animation: progressShine 1.6s infinite linear;
+        }
+        @keyframes progressShine {
+            0% { transform: translateX(-100%); }
+            100% { transform: translateX(100%); }
+        }
+        .loading-status-row {
+            margin-top: 20px;
+            font-size: 1.05em;
+            justify-content: center; /* відсотки по центру під полоскою */
+            color: #dcc590; /* пергамент */
+            letter-spacing: 3px;
+            text-transform: uppercase;
+            text-shadow: 0 2px 4px rgba(0, 0, 0, 0.8), 0 0 12px rgba(0, 0, 0, 0.5);
+            display: flex;
+            align-items: baseline;
+            gap: 12px;
+        }
+        .loading-status-percent {
+            font-family: 'Ruslan Display', 'Times New Roman', serif;
+            font-size: 1.5em;
+            line-height: 1;
+            letter-spacing: 2px;
+            /* Той самий золотий градієнт, що й у назви */
+            background: linear-gradient(180deg, #fdf6d8, #f2cf7e 40%, #d9a441 70%, #9a6a1f);
+            -webkit-background-clip: text;
+            background-clip: text;
+            -webkit-text-fill-color: transparent;
+            filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.7));
+            min-width: 2.6em;
+            text-align: center;
+        }
+        #serverLoadingScreen [hidden] {
+            display: none !important;
+        }
+        #serverLoadingMessage {
+            margin-top: 14px;
+            color: #dcc590;
+            text-align: center;
+        }
+        #serverLoadingScreen button {
+            margin-top: 12px;
+            padding: 8px 16px;
+        }
+        /* Поки йде загрузка сервера — прямокутник меню та кнопка профілю приховані */
+        .main-content,
+        #profileBtn {
+            transition: opacity 0.6s ease;
+        }
+        body.boot-loading .main-content,
+        body.boot-loading #profileBtn {
+            opacity: 0;
+            pointer-events: none;
+        }
+        .loading {
+            display: none;
+            margin-top: 20px;
+        }
+        .loading.active {
+            display: block;
+        }
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 3px solid rgba(243, 156, 18, 0.3);
+            border-top: 3px solid #f39c12;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 10px;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        /* ===== SETTINGS MODAL ===== */
+        .settings-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.85);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 3000;
+        }
+        /* Вікно малює текстура ui-window.png (1168×753, пропорція 1.551) на ВЕСЬ бокс:
+           раніше тут був background-size: contain, через що зверху/знизу боксу лишалися
+           чорні смуги (просвічував темний overlay), а контент вилазив за пергамент.
+           aspect-ratio тримає пропорцію текстури; min-height: max-content підростає,
+           якщо контенту більше — тоді ніщо не виходить за межі вікна. */
+        .settings-box {
+            position: relative;
+            z-index: 1;
+            background: var(--ui-window) center / 100% 100% no-repeat;
+            background-color: transparent;
+            border: none;
+            border-radius: 0;
+            box-sizing: border-box;
+            aspect-ratio: 1168 / 900;
+            min-height: max-content;
+            width: min(850px, calc(100vw - 24px));
+            /* Паддінги — у px: % у flex-елементі рахуються від ширини оверлея, а не вікна.
+               Числа = зони текстури: пергамент x≈6.5…96%, y≈16…92% (топ 9.7% ширини,
+               боки 6.5%, низ 6%) */
+            padding: 90px 60px 60px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            color: #2f1d0b;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            text-align: center;
+        }
+        /* Ширші вікна для модалок із високим вмістом (висота = ширина / 1.551,
+           паддінги пропорційні тій самій ширині) */
+        #gameModeModal .settings-box,
+        #createRoomModal .settings-box { width: min(720px, calc(100vw - 24px)); padding: 70px 47px 43px; }
+        /* п.1 (нове): вікно реєстрації БІЛЬШЕ (860px) — заголовок, три поля,
+           підказка про email і обидві кнопки вміщуються у пергамент без
+           випадання за рамки (було 680px — «Вийти» звисав за низ). */
+        #registerModal .settings-box { width: min(860px, calc(100vw - 24px)); padding: 104px 56px 68px; }
+        /* п.5 (нове): вікно входу БІЛЬШЕ (820px) — заголовок, поля, «Забули пароль?»
+           і обидві кнопки вміщуються у пергамент (було 680px — «Вийти» звисав). */
+        #loginModal .settings-box { width: min(820px, calc(100vw - 24px)); padding: 86px 54px 60px; }
+        #bindEmailModal .settings-box,
+        #forgotPassModal .settings-box { width: min(680px, calc(100vw - 24px)); padding: 66px 44px 41px; }
+        /* п.3: вікно «Додати друга» (рандомні рекомендації «Можливо, зацікавлять»)
+           було вузьким і низьким — список стискався. Робимо його вищим за решту:
+           ширше вікно + вищий скрол списку. */
+        /* п.2/п.3 (нове): вікна «Друзі» і «Додати друга» більші (860px),
+           списки вищі (340/400px); у «Друзях» кнопка «Додати друга» тепер
+           в один рядок з «Вийти» під списком (.friends-btn-row). */
+        /* п.2/п.3 (нове 2): «Друзі» — список вищий (340 → 460px);
+           «Додати друга» — вікно ширше (940px), поле введення вище
+           (менший топ-паддінг), список до 480px. */
+        #friendsModal .settings-box { width: min(860px, calc(100vw - 24px)); padding: 76px 56px 68px; }
+        #addFriendModal .settings-box { width: min(850px, calc(100vw - 24px)); padding: 30px 50px 50px; }
+        #friendsModal .friends-scroll { max-height: 460px; }
+        #addFriendModal .friends-scroll { max-height: 540px; margin-top: 4px; }
+
+        /* ===== ДОДАТИ ДРУГА — збільшений вміст всередині вікна ===== */
+        #addFriendModal h3 { font-size: 1.35em; letter-spacing: 1px; }
+
+        #addFriendModal .auth-input {
+            width: 90%;
+            max-width: 760px;
+            padding: 12px 16px;
+            font-size: 0.95em;
+            margin: 8px 0;
+        }
+
+        #addFriendModal .friends-scroll {
+            width: 90%;
+            max-width: 760px;
+            margin: 6px auto 14px;
+            padding: 10px;
+        }
+
+        #addFriendModal .friend-row {
+            padding: 10px 16px;
+            gap: 16px;
+            margin-bottom: 8px;
+            text-align: left;
+        }
+        #addFriendModal .friend-row > div:first-child {
+            text-align: left;
+        }
+
+        #addFriendModal .friend-nick { font-size: 0.95em; }
+
+        #addFriendModal .friend-id { font-size: 0.8em; }
+
+        #addFriendModal button.add-user-btn {
+            padding: 10px 20px;
+            font-size: 0.8em;
+        }
+
+        /* Кнопка «Вийти» під списком */
+        #addFriendModal .back-btn {
+            padding: 12px 24px;
+            font-size: 1em;
+        }
+        .friends-btn-row {
+            display: flex;
+            gap: 14px;
+            justify-content: center;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        /* п.5: реєстрація з новим полем email — текст-підказка і поля компактніші,
+           щоб усе влізало у пергамент без переповнення. */
+        #registerModal .fp-hint { font-size: 0.82em; line-height: 1.35; margin: 0 0 0; }
+        #forgotPassModal .fp-hint { margin: 2px 0 5px; }
+        #bindEmailModal .fp-hint { margin: 2px 0 5px; }
+        #registerModal .auth-input { padding: 10px 14px; margin: 2px 0; font-size: 0.95em; }
+        /* п.6: вікно прив'язки email трохи вище — email не заходить за кнопки. */
+        #bindEmailModal .settings-box { width: min(700px, calc(100vw - 24px)); padding: 72px 46px 46px; }
+        #roomCreatedModal .settings-box { width: min(960px, calc(100vw - 24px)); padding: 100px 60px 72px; }
+        /* п.6 (нове): вікно лобі кімнат ширше (860px) — пошук, дві кнопки,
+           список і «Назад» влізають у пергамент, інпут не заходить за рамку. */
+        #multiplayerLobbyModal .settings-box { width: min(860px, calc(100vw - 24px)); padding: 92px 56px 66px; }
+        #settingsModal .settings-box { width: min(520px, calc(100vw - 24px)); padding: 56px 36px 36px; }
+        /* Більша текстура і верхній відступ тримають заголовок нижче верхньої прикраси. */
+        #volumeModal .settings-box { width: min(760px, calc(100vw - 24px)); padding: 48px 10px 10px; }
+        #volumeModal .volume-slider-container { margin: 12px 0; }
+        #volumeModal .volume-slider-container label { font-size: 1.05em; }
+        #volumeModal .volume-slider-container input[type="range"] { width: 88%; max-width: 460px; height: 20px; border-radius: 10px; }
+        #volumeModal .volume-slider-container input[type="range"]::-webkit-slider-thumb { width: 32px; height: 32px; }
+        #volumeModal .volume-slider-container input[type="range"]::-moz-range-thumb { width: 32px; height: 32px; }
+        /* Пункт 5: вікно профілю було завширшки 880px — вміст «розмазаний» по центру.
+           720px: картка, кнопки й заголовок утворюють акуратну колонку. */
+        /* Пункт 3: вікно профілю — ширше (900px): вміст (картка + кнопки + статус)
+           раніше не вміщався у пергамент, тому «Вийти» звисав за нижню рамку, а
+           «Реєстрація/Вхід» і сама картка стискалися по висоті. Паддінги = межі
+           пергаменту ui-window.png (топ 10.87% ширини, боки 6.55%, низ 7.96%). */
+        #profileModal .settings-box { width: min(900px, calc(100vw - 24px)); padding: 98px 59px 72px; }
+        .settings-box h3 {
+            color: #5b2a02;
+            margin-bottom: 16px;
+            font-size: 1.3em;
+            text-shadow: none;
+        }
+        .settings-box button {
+            /* Фіксований розмір у пропорції ui-button.png (1451×466): кнопки не
+               розтягуються ні по ширині, ні по висоті (розмір як і був, ≈208px) */
+            width: 208px;
+            max-width: 100%;
+            aspect-ratio: 1451 / 466;
+            box-sizing: border-box;
+            padding: 0 14px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.05em;
+            margin: 0;
+            border: none;
+            border-radius: 0;
+            cursor: pointer;
+            font-weight: 700;
+            color: #f7f0dc;
+            text-shadow: 1px 2px 4px rgba(0,0,0,0.95), 0 0 10px rgba(0,0,0,0.5);
+            transition: all 0.25s;
+            /* Однакова кнопка для всіх звичайних кнопок меню/модалок. */
+            background: var(--ui-button) center / contain no-repeat !important;
+            background-color: transparent !important;
+            /* Пункт 5: тінь-підкладку прибрано (прозорий прямокутник від боксу кнопки) */
+            box-shadow: none;
+        }
+        .settings-box button:hover {
+            transform: translateY(-2px);
+            filter: brightness(1.07) saturate(1.08);
+            box-shadow: none;
+            color: #fff;
+        }
+        .settings-box button:active {
+            transform: translateY(0);
+            filter: brightness(0.94);
+            box-shadow: none;
+        }
+        /* Компактні кнопки у вікнах: фіксований розмір у пропорції текстури */
+        .settings-box > button,
+        .settings-box .mode-btn,
+        .settings-box .back-btn {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 208px;
+            max-width: 100%;
+            aspect-ratio: 1451 / 466;
+            box-sizing: border-box;
+            margin: 0;
+        }
+        .settings-box button.back-btn {
+            background: var(--ui-button) center / contain no-repeat !important;
+            background-color: transparent !important;
+            -webkit-mask-image: none !important;
+            mask-image: none !important;
+            color: #e2dcc6;
+        }
+        .settings-box button.back-btn:hover {
+            color: #fff;
+            filter: brightness(1.07) saturate(1.08);
+        }
+        .settings-box button.back-btn.exit-btn:hover {
+            filter: brightness(1.07) saturate(1.1);
+            box-shadow: none;
+        }
+
+        /* Кнопки у вікні входу — примусово по центру */
+        #loginModal .settings-box .mode-btn,
+        #loginModal .settings-box .back-btn {
+            margin: 0 auto;
+        }
+
+        /* Кнопки у вікні відновлення пароля — примусово по центру і трохи вниз */
+        #forgotPassModal .settings-box .mode-btn,
+        #forgotPassModal .settings-box .back-btn {
+            margin: 12px auto 0;
+        }
+
+        /* ===== ЗАБУЛИ ПАРОЛЬ? (маленьке текстове посилання у вікні входу) ===== */
+        /* п.9 (нове): посилання зліва від початку рядка (align-self: flex-start
+           у колонці .settings-box з align-items: center) і ОДНИМ РЯДКОМ
+           (white-space: nowrap) — раніше було по центру й переносилося на два рядки. */
+        .settings-box button.forgot-pass-link,
+        .settings-box button.forgot-pass-link:hover,
+        .settings-box button.forgot-pass-link:active {
+            width: 88%;
+            max-width: 460px;
+            aspect-ratio: auto; /* скасовуємо пропорцію кам'яної кнопки з .settings-box > button */
+            white-space: nowrap;
+            display: block;
+            background: none !important;
+            border: none;
+            box-shadow: none;
+            transform: none;
+            padding: 0;
+            margin: 0 0 8px 0; /* батьківський flex align-items: center дає той самий лівий відступ, що й у полів */
+            font-size: 0.85em;
+            font-weight: 400;
+            letter-spacing: 0.3px;
+            text-align: left;
+            color: #f39c12;
+            text-decoration: underline;
+            opacity: 0.9;
+            transition: color 0.2s, opacity 0.2s;
+        }
+        .settings-box button.forgot-pass-link:hover {
+            color: #f1c40f;
+            opacity: 1;
+        }
+        /* Це текстове посилання — без кам'яної форми й текстури */
+        .settings-box button.forgot-pass-link,
+        .settings-box button.forgot-pass-link:hover,
+        .settings-box button.forgot-pass-link:active {
+            -webkit-mask-image: none !important;
+            mask-image: none !important;
+        }
+        /* Кольорові свотчі вибору кольору — чисті круглі кольори, без каменю */
+        .settings-box button.color-option,
+        .settings-box button.color-option:hover,
+        .settings-box button.color-option:active {
+            background: none !important;
+            -webkit-mask-image: none !important;
+            mask-image: none !important;
+            border-radius: 50%;
+            box-shadow: none;
+            /* База .settings-box button дає кнопкам padding:16px 38px і флекс-розтягування,
+               через що круги виглядають еліпсами. Жорстко фіксуємо круг 60×60. */
+            flex: 0 0 auto;
+            padding: 0 !important;
+            margin: 0;
+            width: 60px;
+            height: 60px;
+            box-sizing: border-box;
+            aspect-ratio: 1 / 1;
+            display: inline-block;
+        }
+        /* п.7.4 (нове): на кнопках кольору НЕ БУЛО кольору — інлайн background
+           не перемагає background: var(--ui-button) !important із базового правила
+           .settings-box button. Тому колір задаємо тут за data-color. */
+        .settings-box button.color-option[data-color="red"] { background: #e74c3c !important; }
+        .settings-box button.color-option[data-color="blue"] { background: #3498db !important; }
+        .settings-box button.color-option[data-color="yellow"] { background: #f1c40f !important; }
+        .settings-box button.color-option[data-color="green"] { background: #27ae60 !important; }
+        /* п.7.3 (нове): круг вибору кольору в списку гравців кімнати — «тупо колір
+           гравця», без текстури-каменю. Колір приходить у CSS-змінній --swatch (JS). */
+        .settings-box button.change-color-btn,
+        .settings-box button.change-color-btn:hover,
+        .settings-box button.change-color-btn:active,
+        .settings-box button.color-swatch-static {
+            background: var(--swatch, #888) !important;
+            background-size: auto !important;
+            -webkit-mask-image: none !important;
+            mask-image: none !important;
+            flex: 0 0 auto;
+            aspect-ratio: 1 / 1;
+        }
+
+        /* ===== ВІКНО ВІДНОВЛЕННЯ ПАРОЛЯ ===== */
+        .fp-hint {
+            color: #4a3018; /* Пункт 4: темний текст по пергаменту (був #bbb) */
+            font-size: 0.92em;
+            line-height: 1.45;
+            margin: 4px 0 4px;
+        }
+        .fp-email-label {
+            color: #8a5600;
+            font-size: 1em;
+            margin-bottom: 10px;
+        }
+        .fp-code-input {
+            text-align: center !important;
+            font-size: 1.5em !important;
+            letter-spacing: 10px;
+            font-family: monospace;
+        }
+        .fp-dev-hint {
+            color: #6b4a22; /* Пункт 4: темніший текст по пергаменту */
+            font-size: 0.8em;
+            margin-top: 6px;
+        }
+        .fp-login-prefill {
+            color: #8a5600;
+            font-size: 0.95em;
+            margin-bottom: 10px;
+        }
+
+        /* ===== ВИБІР ІКОНКИ ГРАВЦЯ (сітка 5×4 на весь пергамент вікна) ===== */
+        /* Вікно ширше за звичайні модалки: сітка 5×4 разом із заголовком і кнопкою
+           «Назад» мусить уміститися у пергамент ui-window.png (x 6.5…93.3%,
+           y 16.9…87.5% текстури) — звідси паддінги нижче. */
+        #avatarModal .settings-box {
+            width: min(1100px, calc(100vw - 24px));
+            padding: 120px 72px 88px;
+        }
+        #avatarGrid {
+            /* Сітка тягнеться на весь вільний простір пергаменту (flex: 1) — порожнього
+               пергаменту знизу більше немає. Розмір кружечка виставляє JS
+               (layoutAvatarGrid): min(клітинка по ширині, клітинка по висоті),
+               тому іконки завжди вписані у вікно і не залазять на рамку. */
+            flex: 1 1 auto;
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            grid-auto-rows: 1fr;
+            justify-items: center;
+            align-items: center;
+            gap: 14px 12px;
+            width: 100%;
+            min-height: 0;
+            margin: 6px 0 10px;
+            --avatar-d: 76px;
+        }
+        .settings-box button.avatar-option {
+            padding: 0;
+            width: var(--avatar-d, 76px);
+            height: var(--avatar-d, 76px);
+            min-width: 0;
+            margin: 0;
+            box-sizing: border-box;
+            border-radius: 50%;
+            border: 3px solid rgba(255, 255, 255, 0.35);
+            /* Фон задаємо КОЛІРОМ (не шорткатом background!) і картинку через змінну:
+               шорткат `background: … !important` зі спільного правила кнопок затирав
+               інлайн-картинку — через це іконки у вікні вибору не показувались. */
+            background-color: #1a1a1a !important;
+            background-image: var(--avatar-img, none) !important;
+            background-size: contain !important;
+            background-position: center !important;
+            background-repeat: no-repeat !important;
+            /* вимикаємо кам'яний масок-силует кнопок — іконки круглі */
+            -webkit-mask-image: none;
+            mask-image: none;
+            box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5), inset 0 0 10px rgba(0, 0, 0, 0.35);
+            /* Без transition на width/height: розмір перераховує JS при ресайзі */
+            transition: transform 0.2s, border-color 0.2s, filter 0.2s;
+        }
+        .settings-box button.avatar-option:hover {
+            transform: scale(1.07);
+            border-color: rgba(242, 207, 126, 0.7);
+            filter: brightness(1.1);
+        }
+        .settings-box button.avatar-option.selected {
+            border-color: #f2cf7e;
+            box-shadow: 0 0 0 3px rgba(242, 207, 126, 0.35), 0 0 18px rgba(242, 207, 126, 0.55), 0 3px 10px rgba(0, 0, 0, 0.5);
+            transform: scale(1.08);
+        }
+        /* Іконка гравця у списку кімнати */
+        .room-player-avatar {
+            width: 26px;
+            height: 26px;
+            border-radius: 50%;
+            background-size: contain;
+            background-position: center;
+            background-repeat: no-repeat;
+            border: 2px solid rgba(255, 255, 255, 0.75);
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+            flex-shrink: 0;
+            display: inline-block;
+        }
+        /* П.4: список гравців у кімнаті — більший нік та іконка */
+        #playersList > div {
+            font-size: 1.1em;
+        }
+        #playersList .room-player-avatar {
+            width: 34px;
+            height: 34px;
+        }
+        /* Іконка у картці профілю — клікабельна (відкриває вибір іконки) */
+        .profile-card .profile-avatar {
+            cursor: pointer;
+            border: 3px solid rgba(242, 207, 126, 0);
+            transition: all 0.2s;
+        }
+        .profile-card .profile-avatar:hover {
+            border-color: rgba(242, 207, 126, 0.8);
+            box-shadow: 0 0 14px rgba(242, 207, 126, 0.5);
+            transform: scale(1.05);
+        }
+
+        /* ===== VOLUME SETTINGS + ДЕРЕВ'ЯНІ СКРОЛБАРИ (п.2) =====
+           Повзунки гучності й вертикальні скролбари списків (друзі, кімнати) —
+           в одному стилі: темний дерев'яний брус + кована золота заклепка-бігунок,
+           щоб не виглядало «калхозно» (біла системна смуга). */
+        .friends-scroll,
+        #roomsList {
+            scrollbar-width: thin;
+            scrollbar-color: #d9a441 #2b1a0c;
+        }
+        .friends-scroll::-webkit-scrollbar,
+        #roomsList::-webkit-scrollbar { width: 12px; }
+        .friends-scroll::-webkit-scrollbar-track,
+        #roomsList::-webkit-scrollbar-track {
+            background: linear-gradient(to right, #4a2f18 0%, #2b1a0c 100%);
+            border: 2px solid #6e4a15;
+            border-radius: 7px;
+            box-shadow: inset 0 2px 5px rgba(0,0,0,0.65);
+        }
+        .friends-scroll::-webkit-scrollbar-thumb,
+        #roomsList::-webkit-scrollbar-thumb {
+            background: radial-gradient(circle at 35% 30%, #fff7dd 0%, #f2cf7e 40%, #d9a441 75%, #a06e22 100%);
+            border: 2px solid #6e4a15;
+            border-radius: 7px;
+            box-shadow: 0 0 0 1px rgba(0,0,0,0.35), 0 0 8px rgba(242,207,126,0.4);
+        }
+        .friends-scroll::-webkit-scrollbar-thumb:hover,
+        #roomsList::-webkit-scrollbar-thumb:hover { filter: brightness(1.12); }
+        /* Білих стрілок-кнопок на кінцях смуги нема (п.2): лишається тільки
+           дерев'яний брус + золота заклепка. */
+        .friends-scroll::-webkit-scrollbar-button,
+        #roomsList::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+        .volume-slider-container {
+            margin: 12px 0;
+            width: 100%;
+            text-align: center;
+        }
+        .volume-slider-container label {
+            display: block;
+            color: #331e0c; /* Пункт 4: підписи повзунків на пергаменті (був світлий #f7f0dc) */
+            margin-bottom: 6px;
+            font-size: 0.95em;
+            font-weight: 700;
+        }
+        .volume-slider-container input[type="range"] {
+            width: 85%;
+            max-width: 460px;
+            height: 14px;
+            border-radius: 8px;
+            outline: none;
+            -webkit-appearance: none;
+            appearance: none;
+            /* дерев'яний брус; золоту заповнену частину малює JS (paintRange) */
+            background: linear-gradient(to right, #4a2f18 0%, #2b1a0c 100%);
+            border: 2px solid #6e4a15;
+            box-shadow: inset 0 2px 5px rgba(0,0,0,0.65), 0 2px 6px rgba(0,0,0,0.5);
+        }
+        .volume-slider-container input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            /* кована золота заклепка */
+            background: radial-gradient(circle at 35% 30%, #fff7dd 0%, #f2cf7e 40%, #d9a441 75%, #a06e22 100%);
+            cursor: url('../../../assets/textures/cursors/cursor-gold-hover.png') 8 7, url('../../../assets/textures/cursors/cursor-gold.png') 8 7, pointer !important;
+            border: 2px solid #6e4a15;
+            box-shadow: 0 0 0 2px rgba(0,0,0,0.35), 0 2px 6px rgba(0,0,0,0.55), 0 0 12px rgba(242,207,126,0.5);
+            transition: transform 0.15s;
+        }
+        .volume-slider-container input[type="range"]::-webkit-slider-thumb:hover {
+            transform: scale(1.12);
+        }
+        .volume-slider-container input[type="range"]::-moz-range-thumb {
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            background: radial-gradient(circle at 35% 30%, #fff7dd 0%, #f2cf7e 40%, #d9a441 75%, #a06e22 100%);
+            cursor: url('../../../assets/textures/cursors/cursor-gold-hover.png') 8 7, url('../../../assets/textures/cursors/cursor-gold.png') 8 7, pointer !important;
+            border: 2px solid #6e4a15;
+            box-shadow: 0 0 0 2px rgba(0,0,0,0.35), 0 2px 6px rgba(0,0,0,0.55), 0 0 12px rgba(242,207,126,0.5);
+        }
+        .volume-value {
+            color: #f1c40f;
+            font-weight: bold;
+            margin-left: 8px;
+        }
+
+        /* ===== ROOM ITEMS ===== */
+        .room-item:hover {
+            background: rgba(243, 156, 18, 0.15) !important;
+            border-color: #f1c40f !important;
+        }
+
+        /* ===== COLOR SELECTION ===== */
+        .color-option:disabled {
+            cursor: url('../../../assets/textures/cursors/cursor-gray.png') 9 7, url('../../../assets/textures/cursors/cursor-gold.png') 8 7, not-allowed !important;
+        }
+
+        /* ===== PLAYER PROFILE (кнопка у верхньому кутку + вікна) ===== */
+        #profileBtn {
+            position: fixed;
+            top: 0; /* перекладина зі стропами притиснута до самого верха екрана */
+            right: auto;
+            left: 12px; /* бейдж профілю — у ЛІВОМУ верхньому куті (прохання: перенести з правого) */
+            z-index: 2500;
+            display: flex;
+            align-items: center;
+            /* Вміст (аватар + нік + кубки) — ПО ЦЕНТРУ пергаменту, а не від
+               лівого краю (прохання). Бокові паддінги нижче дорівнюють рамці
+               вивіски (пергамент займає x ≈ 11.2%…88.2% текстури), тому центр
+               паддінг-боксу ≈ центр пергаменту (49.7% ширини). */
+            justify-content: center;
+            gap: 9px;
+            width: 280px; /* бейдж звужено з 360px — менше перекриває меню */
+            /* Фон — вивіска з пергаментом (та сама, що на бічних панелях у катці).
+               box-sizing: border-box — щоб паддінги не додавались до висоти.
+               Висоту і вертикальні паддінги виставляє JS під пропорцію текстури:
+               padding-top = перекладина зі стропами (вище пергаменту),
+               padding-bottom = нижній край пергаменту, тому контент центрується
+               рівно на пергаменті. Бокові паддінги = рамка вивіски (11.2% / 11.8%). */
+            padding: 0 33px 0 31px;
+            box-sizing: border-box;
+            background-image: url('../../../assets/textures/menu/signs/sign-parchment.png');
+            background-size: 100% 100%;
+            background-position: center top;
+            background-repeat: no-repeat;
+            border: none;
+            cursor: pointer;
+            transition: all 0.2s;
+            filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.5));
+        }
+        #profileBtn:hover {
+            transform: scale(1.03);
+            filter: brightness(1.09);
+        }
+        /* п.12 (нове): аватар і нік у вивісці профілю ще більші (46→58px, 1.15→1.4em) */
+        .profile-avatar {
+            width: 58px;
+            height: 58px;
+            border-radius: 50%;
+            /* темний круглий диск під іконку: прозорі кути іконки показують круг, а не квадрат */
+            background: radial-gradient(circle at 50% 30%, #3a3a3a, #171717 85%);
+            background-size: 100% 100%;
+            background-position: center;
+            background-repeat: no-repeat;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            overflow: hidden;
+            box-shadow: inset 0 -3px 6px rgba(0,0,0,0.25), 0 2px 6px rgba(0,0,0,0.35);
+        }
+        .profile-avatar svg { width: 32px; height: 32px; }
+        .profile-nick {
+            color: #fff;
+            font-weight: 600;
+            font-size: 1.4em;
+            /* Кубки приховано (п.1), тож ніку більше місця: було 116px */
+            max-width: 150px;
+            min-width: 0; /* дозволяє flex-елементу стискатися до …  */
+            flex-shrink: 1;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .profile-cups {
+            /* Кубки приховано з UI (п.1): БД-поле cups лишається, логіка не чіпається */
+            display: none !important;
+        }
+        /* Червоний квадратик-бейдж із кількістю запитів у друзі */
+        .btn-badge {
+            display: none;
+            position: absolute;
+            top: -8px;
+            right: -8px;
+            min-width: 18px;
+            height: 18px;
+            line-height: 18px;
+            padding: 0 5px;
+            background: #e74c3c;
+            color: #fff;
+            font-size: 0.7em;
+            font-weight: 700;
+            border-radius: 5px;
+            text-align: center;
+            box-shadow: 0 2px 6px rgba(0,0,0,0.45);
+            border: 1px solid rgba(255,255,255,0.25);
+        }
+        .profile-friends-btn { position: relative; }
+        .list-section-title {
+            color: #f39c12;
+            font-size: 0.85em;
+            font-weight: 700;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+            margin: 6px 2px;
+            text-align: left;
+        }
+        .decline-btn,
+        .settings-box button.decline-btn {
+            background: rgba(255,255,255,0.12) !important;
+            color: #ccc !important;
+        }
+        .settings-box button.decline-btn:hover {
+            background: rgba(231,76,60,0.35) !important;
+            color: #fff !important;
+        }
+        /* ===== ВІКНО ПРОФІЛЮ (пункт 5: акуратна, вирівнена картка) ===== */
+        /* Було: напівпрозорий білий бокс (на пергаменті виглядав «брудною» плямою),
+           кнопки всередині картки з margin-top:auto (стрибали вниз), нік — білий текст
+           по пергаменту. Стало: рівна картка, аватар + рядки даних у двох колонках,
+           кнопки в один рядок по центру, темний читабельний текст. */
+        .profile-card {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            /* Пункт 3: без max-width — дані гравця розтягуються на всю ширину пергаменту */
+            max-width: none;
+            margin: 0 auto 6px;
+            padding: 10px 16px;
+            box-sizing: border-box;
+            background: rgba(107, 59, 11, 0.07);
+            border: 1px solid rgba(107, 59, 11, 0.22);
+            border-radius: 12px;
+            text-align: left;
+        }
+        /* Аватар — у лівій колонці, рядки даних — у правій (однакові відступи) */
+        .profile-identity {
+            display: grid;
+            grid-template-columns: auto 1fr;
+            align-items: center;
+            gap: 16px;
+            width: 100%;
+        }
+        .profile-lines {
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            min-width: 0;
+        }
+        .profile-actions {
+            display: flex;
+            gap: 14px;
+            justify-content: center;
+            align-items: center;
+            flex-wrap: wrap;
+            width: 100%;
+        }
+        /* Кнопки у фіксованій текстурній ширині (208px) — як в усіх інших вікнах */
+        .profile-actions .mode-btn {
+            flex: 0 0 auto;
+            width: 208px;
+            min-width: 0;
+            margin: 0;
+        }
+        /* Кнопки всередині картки — в один рядок підряд, по центру */
+        .profile-inline-btns {
+            display: flex;
+            gap: 14px;
+            justify-content: center;
+            align-items: center;
+            flex-wrap: wrap;
+            width: 100%;
+        }
+        /* Розміри підігнані так, щоб картка + два рядки кнопок + статус
+           гарантовано вміщалися у пергамент вікна (900×580, робоча висота
+           ≈410px): аватар 54px, рядки даних компактніші, інтервали 3px. */
+        .profile-card .profile-avatar { width: 64px; height: 64px; }
+        .profile-card .profile-avatar svg { width: 34px; height: 34px; }
+        .profile-info-nick { font-size: 1.4em; font-weight: bold; color: #4a2405; line-height: 1.2; word-break: break-word; }
+        .profile-nick-row { display: flex; align-items: center; gap: 8px; }
+        /* п.4 (нове): кнопки «редагувати» (✏️) і «копіювати» (📋) тепер на нових
+           іконках із assets/textures/ui/btn-edit.png і btn-copy.png (нарізано
+           зі спрайта 3430759c…). Емодзі-текст прибрано, фон — іконка. */
+        .edit-nick-btn,
+        .settings-box button.edit-nick-btn {
+            width: 32px;
+            height: 32px;
+            min-width: 32px;
+            padding: 0;
+            margin: 0;
+            border-radius: 8px;
+            border: none;
+            color: #fff;
+            font-size: 0.9em;
+            line-height: 1;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            transition: all 0.2s;
+            background: url('../../../assets/textures/ui/btn-edit.png') center / contain no-repeat !important;
+            background-color: transparent !important;
+            -webkit-mask-image: none !important;
+            mask-image: none !important;
+        }
+        .edit-nick-btn:hover,
+        .settings-box button.edit-nick-btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 15px rgba(243,156,18,0.4);
+            filter: brightness(1.18);
+        }
+        .profile-info-id {
+            font-size: 0.92em;
+            color: #4a3018; /* Пункт 4: темний текст по пергаменту (був світлий #ccc) */
+            font-family: monospace;
+            word-break: break-all;
+        }
+        .profile-info-cups {
+            /* Кубки приховано з UI (п.1): БД-поле cups лишається, логіка не чіпається */
+            display: none !important;
+        }
+        .profile-id-row { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
+        .profile-id-row .profile-info-id { margin-top: 0; }
+        .profile-copy-btn,
+        .settings-box button.profile-copy-btn {
+            width: 30px;
+            height: 30px;
+            min-width: 30px;
+            padding: 0;
+            margin: 0;
+            border-radius: 8px;
+            border: none;
+            color: #fff;
+            font-size: 0.75em;
+            line-height: 1;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            transition: all 0.2s;
+            background: url('../../../assets/textures/ui/btn-copy.png') center / contain no-repeat !important;
+            background-color: transparent !important;
+            -webkit-mask-image: none !important;
+            mask-image: none !important;
+        }
+        /* Спрацювання копіювання: прибираємо іконку, показуємо ✓
+           (селектори специфічніші за .settings-box button.<class>, інакше
+           background-image: none не перемагає) */
+        .settings-box button.profile-copy-btn.copied,
+        .settings-box button.room-copy-btn.copied {
+            background-image: none !important;
+            font-size: 1em;
+            color: #27ae60;
+        }
+        /* п.4 (нове): кнопка копіювання КОДУ КІМНАТИ — та сама іконка-копіювання */
+        .room-copy-btn,
+        .settings-box button.room-copy-btn {
+            width: 42px;
+            height: 42px;
+            min-width: 42px;
+            padding: 0;
+            margin: 0;
+            border: none;
+            border-radius: 8px;
+            color: #f1c40f;
+            font-size: 1em;
+            font-weight: bold;
+            line-height: 1;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            transition: all 0.2s;
+            background: url('../../../assets/textures/ui/btn-copy.png') center / contain no-repeat !important;
+            background-color: transparent !important;
+            -webkit-mask-image: none !important;
+            mask-image: none !important;
+        }
+        .profile-copy-btn:hover,
+        .settings-box button.profile-copy-btn:hover,
+        .room-copy-btn:hover,
+        .settings-box button.room-copy-btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 15px rgba(243,156,18,0.4);
+            filter: brightness(1.18);
+        }
+        .friends-scroll {
+            max-height: 240px;
+            overflow-y: auto;
+            background: rgba(255,255,255,0.04);
+            border: 1px solid rgba(243,156,18,0.15);
+            border-radius: 8px;
+            padding: 10px;
+            margin: 4px 0 14px;
+        }
+        .friend-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 10px 14px;
+            background: rgba(255,255,255,0.06);
+            border-radius: 8px;
+            margin-bottom: 8px;
+            width: 100%;
+            box-sizing: border-box;
+        }
+        .friend-row:last-child { margin-bottom: 0; }
+        .friend-nick {
+            color: #fff;
+            font-weight: 600;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .friend-id {
+            color: #999;
+            font-size: 0.78em;
+            font-family: monospace;
+            word-break: break-all;
+        }
+        .friend-empty {
+            color: #666;
+            text-align: center;
+            padding: 16px 8px;
+        }
+        .friend-added {
+            color: #27ae60;
+            font-weight: 700;
+            font-size: 0.85em;
+            white-space: nowrap;
+        }
+        .status-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            flex-shrink: 0;
+            display: inline-block;
+        }
+        .state-online { background: #27ae60; box-shadow: 0 0 6px rgba(39,174,96,0.7); }
+        .state-ingame { background: #f1c40f; box-shadow: 0 0 6px rgba(241,196,15,0.7); }
+        .state-offline { background: #e74c3c; opacity: 0.85; }
+        .settings-box button.add-user-btn {
+            width: auto;
+            margin: 0;
+            padding: 7px 14px;
+            font-size: 0.85em;
+            flex-shrink: 0;
+        }
+        .auth-input {
+            width: 88%;
+            max-width: 460px;
+            padding: 12px 14px;
+            margin: 6px 0;
+            border-radius: 8px;
+            border: 1px solid rgba(243,156,18,0.4);
+            background: rgba(255,255,255,0.08);
+            color: #fff;
+            font-size: 1em;
+            outline: none;
+            user-select: text;
+        }
+        .auth-input:focus { border-color: #f39c12; }
+        .auth-error {
+            color: #e74c3c;
+            font-size: 0.9em;
+            min-height: 0;
+            margin: 0;
+            font-weight: 600;
+        }
+
+
+    /* ===== ЄДИНИЙ ШРИФТ УСЬОГО UI — Forum (схожий за духом на заголовковий
+       Ruslan Display, але з іншим малюнком; повна українська кирилиця, локальний
+       файл у assets/fonts). Блок у кінці body — перекриває ВСІ стилі та inline.
+       Виняток: відсотки на екрані загрузки (.loading-status-percent)
+       лишаються Ruslan Display — назва гри тепер картинка (game-title.png). ===== */
+    @font-face {
+        font-family: 'Forum';
+        font-style: normal;
+        font-weight: 400;
+        src: url('../../../assets/fonts/Forum-Regular.ttf') format('truetype');
+    }
+    body, body * { font-family: 'Forum', 'Times New Roman', serif !important; }
+    .loading-status-percent { font-family: 'Ruslan Display', 'Times New Roman', serif !important; }
+    /* п.1 (нове): тінь у текстах прибрана ВЕЗДИ — з усіх вікон і елементів,
+       у яких вона була (кнопки, посилання, статуси тощо). */
+    *, *::before, *::after { text-shadow: none !important; }
