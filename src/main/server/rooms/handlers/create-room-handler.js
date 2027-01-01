@@ -36,6 +36,7 @@ socket.on('create-room', (data = {}) => {
         }
 
         const existingRoom = Array.from(rooms.values()).find(room =>
+            !room.hasBot &&
             room.name.toLowerCase() === roomName.toLowerCase()
         );
 
@@ -101,7 +102,7 @@ socket.on('create-room', (data = {}) => {
             rejoinToken: room.rejoinTokens.get(socket.id)
         });
 
-        io.emit('rooms-list', getRoomsList());
+        if (!withBot) io.emit('rooms-list', getRoomsList());
     });
 }
 

@@ -98,8 +98,6 @@ document.getElementById('singlePlayerBtn').addEventListener('click', async () =>
 ;
 document.getElementById('playWithBotBtn').addEventListener('click', async () => {
             audioManager.playClickSound();
-            const loadingEl = document.getElementById('loading');
-            if (loadingEl) loadingEl.classList.add('active');
             try {
                 // Бот грає на сервері як повноправний гравець (ті самі правила/валідація),
                 // тому використовуємо звичайний multiplayer-потік із прапором withBot.
@@ -113,12 +111,30 @@ document.getElementById('playWithBotBtn').addEventListener('click', async () => 
                 const avatar = (typeof getAvatarIndex === 'function' && getAvatarIndex()) ? getAvatarIndex() : 0;
 
                 const data = await new Promise((resolve, reject) => {
-                    const timer = setTimeout(() => reject(new Error('Не вдалося створити кімнату з ботом')), 20000);
-                    mpClient.socket.once('room-created', (roomData) => {
+                    const socket = mpClient.socket;
+                    let timer;
+                    const cleanup = () => {
                         clearTimeout(timer);
+                        socket.off('room-created', onRoomCreated);
+                        socket.off('create-room-error', onCreateRoomError);
+                    };
+                    const onRoomCreated = (roomData) => {
+                        cleanup();
                         resolve(roomData);
-                    });
-                    mpClient.socket.emit('create-room', {
+                    };
+                    const onCreateRoomError = (error) => {
+                        cleanup();
+                        reject(new Error(error && error.message
+                            ? error.message
+                            : 'Не вдалося створити кімнату з ботом'));
+                    };
+                    timer = setTimeout(() => {
+                        cleanup();
+                        reject(new Error('Не вдалося створити кімнату з ботом'));
+                    }, 20000);
+                    socket.on('room-created', onRoomCreated);
+                    socket.on('create-room-error', onCreateRoomError);
+                    socket.emit('create-room', {
                         roomName: 'Гра з ботом',
                         playerName: nick,
                         maxPlayers: 2,
@@ -167,7 +183,6 @@ document.getElementById('playWithBotBtn').addEventListener('click', async () => 
                     window.location.href = 'index.html?mode=multiplayer&host=true&code=' + currentRoomCode + '&bot=1';
                 }, 700);
             } catch (err) {
-                if (loadingEl) loadingEl.classList.remove('active');
                 console.error('Play with bot failed:', err);
                 alert('Не вдалося почати гру з ботом.\n\n' + ((err && err.message) ? err.message : err));
             }

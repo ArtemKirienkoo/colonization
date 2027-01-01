@@ -126,9 +126,9 @@ class MultiplayerClient {
 
             this.socket.on('connect_error', (error) => {
                 console.error('РџРѕРјРёР»РєР° РїС–РґРєР»СЋС‡РµРЅРЅСЏ:', error);
-                // Only disconnect and reject during initial connection attempt
-                // After initial connection, let Socket.IO handle reconnection automatically
-                if (initialConnection) {
+                // Socket.IO marks errors it can retry with active=true. Do not
+                // cancel those retries on a transient error (e.g. Render wake-up).
+                if (initialConnection && !this.socket.active) {
                     if (this.socket) {
                         this.socket.disconnect();
                     }

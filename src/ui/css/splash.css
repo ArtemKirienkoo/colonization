@@ -318,11 +318,6 @@
         #serverLoadingScreen [hidden] {
             display: none !important;
         }
-        #serverLoadingMessage {
-            margin-top: 14px;
-            color: #dcc590;
-            text-align: center;
-        }
         #serverLoadingScreen button {
             margin-top: 12px;
             padding: 8px 16px;
@@ -337,27 +332,6 @@
             opacity: 0;
             pointer-events: none;
         }
-        .loading {
-            display: none;
-            margin-top: 20px;
-        }
-        .loading.active {
-            display: block;
-        }
-        .spinner {
-            width: 40px;
-            height: 40px;
-            border: 3px solid rgba(243, 156, 18, 0.3);
-            border-top: 3px solid #f39c12;
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-            margin: 0 auto 10px;
-        }
-        @keyframes spin {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-        }
-
         /* ===== SETTINGS MODAL ===== */
         .settings-overlay {
             position: fixed;

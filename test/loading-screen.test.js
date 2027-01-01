@@ -12,14 +12,36 @@ const script = fs.readFileSync(
 );
 
 function createElement() {
+    const listeners = new Map();
+    const addedClasses = [];
     return {
         hidden: false,
         textContent: '',
         style: {},
-        classList: { add() {}, remove() {} },
+        removed: false,
+        addedClasses,
         listeners: {},
-        addEventListener(event, callback) { this.listeners[event] = callback; },
-        remove() {}
+        classList: {
+            add(name) { addedClasses.push(name); },
+            removedClasses: [],
+            remove(name) { this.removedClasses.push(name); }
+        },
+        addEventListener(event, callback, options) {
+            this.listeners[event] = callback;
+            const handlers = listeners.get(event) || [];
+            handlers.push({ callback, once: Boolean(options && options.once) });
+            listeners.set(event, handlers);
+        },
+        removeEventListener(event, callback) {
+            listeners.set(event, (listeners.get(event) || []).filter(handler => handler.callback !== callback));
+        },
+        dispatch(event, propertyName) {
+            for (const handler of [...(listeners.get(event) || [])]) {
+                if (handler.once) this.removeEventListener(event, handler.callback);
+                handler.callback({ target: this, propertyName });
+            }
+        },
+        remove() { this.removed = true; }
     };
 }
 
@@ -27,23 +49,24 @@ async function runLoadingScreen(serverReady) {
     const loadingScreen = createElement();
     const fill = createElement();
     const percent = createElement();
-    const message = createElement();
     const retry = createElement();
     const continueOffline = createElement();
+    const body = createElement();
+    let timeoutCalls = 0;
     const elements = {
         serverLoadingScreen: loadingScreen,
         serverProgressFill: fill,
         serverLoadingPercent: percent,
-        serverLoadingMessage: message,
         serverLoadingRetry: retry,
         serverLoadingContinue: continueOffline
     };
     const context = {
+        Date: { now: () => 1000 },
         URL,
         URLSearchParams,
         window: { location: { search: '' } },
         document: {
-            body: { classList: { remove() {} } },
+            body,
             getElementById: id => elements[id] || null
         },
         getGameServerUrl: () => 'https://game.example',
@@ -53,20 +76,27 @@ async function runLoadingScreen(serverReady) {
         },
         setInterval: () => 1,
         clearInterval() {},
-        setTimeout: () => 1,
+        setTimeout: () => ++timeoutCalls,
         clearTimeout() {},
         console
     };
 
     vm.runInNewContext(script, context);
     await new Promise(resolve => setImmediate(resolve));
-    return { percent, message, retry, continueOffline };
+    return { body, fill, loadingScreen, percent, retry, continueOffline, timeoutCalls };
 }
 
 test('loading reaches 100% only after a successful readiness response', async () => {
     const ready = await runLoadingScreen(true);
     assert.equal(ready.percent.textContent, '100%');
-    assert.equal(ready.message.textContent, 'Сервер готовий');
+    assert.equal(ready.timeoutCalls, 1);
+    assert.equal(ready.loadingScreen.removed, false);
+    ready.fill.dispatch('transitionend', 'width');
+    assert.equal(ready.loadingScreen.removed, false);
+    assert.ok(ready.loadingScreen.addedClasses.includes('fade-out'));
+    ready.loadingScreen.dispatch('transitionend', 'opacity');
+    assert.equal(ready.loadingScreen.removed, true);
+    assert.ok(ready.body.classList.removedClasses.includes('boot-loading'));
 });
 
 test('failed readiness does not report 100% and offers retry or offline play', async () => {
@@ -76,5 +106,6 @@ test('failed readiness does not report 100% and offers retry or offline play', a
     assert.equal(failed.continueOffline.hidden, false);
     failed.continueOffline.listeners.click();
     assert.notEqual(failed.percent.textContent, '100%');
-    assert.equal(failed.message.textContent, 'Запущено офлайн');
+    failed.loadingScreen.dispatch('transitionend', 'opacity');
+    assert.equal(failed.loadingScreen.removed, true);
 });

@@ -13,13 +13,15 @@ function createSocketState() {
     const disconnectTimers = new Map(); // `${roomCode}:${socketId}` -> { timer, player }
 
     function getRoomsList() {
-        return Array.from(rooms.values()).map(room => ({
-            code: room.code,
-            name: room.name,
-            players: room.players.length,
-            maxPlayers: room.maxPlayers,
-            status: room.status || 'waiting' // 'waiting' or 'in-game'
-        }));
+        return Array.from(rooms.values())
+            .filter(room => !room.hasBot)
+            .map(room => ({
+                code: room.code,
+                name: room.name,
+                players: room.players.length,
+                maxPlayers: room.maxPlayers,
+                status: room.status || 'waiting' // 'waiting' or 'in-game'
+            }));
     }
 
     return {

@@ -11,7 +11,6 @@
 
     const fillEl = document.getElementById('serverProgressFill');
     const percentEl = document.getElementById('serverLoadingPercent');
-    const messageEl = document.getElementById('serverLoadingMessage');
     const retryButton = document.getElementById('serverLoadingRetry');
     const continueButton = document.getElementById('serverLoadingContinue');
     const SERVER_TIMEOUT_MS = 75000;
@@ -46,32 +45,45 @@
         clearInterval(moveTimer);
         if (retryButton) retryButton.hidden = true;
         if (continueButton) continueButton.hidden = true;
-        if (messageEl) {
-            messageEl.textContent = serverReady ? 'Сервер готовий' : 'Запущено офлайн';
-        }
-        if (serverReady) renderProgress(100);
-        if (loadingScreen) {
-            loadingScreen.classList.add('fade-out');
-            setTimeout(() => {
+
+        const revealMenu = () => {
+            if (!loadingScreen) {
                 document.body.classList.remove('boot-loading');
-                loadingScreen.style.display = 'none';
+                return;
+            }
+
+            const onFadeOut = event => {
+                if (event.target !== loadingScreen || event.propertyName !== 'opacity') return;
+                loadingScreen.removeEventListener('transitionend', onFadeOut);
                 loadingScreen.remove();
-            }, 650);
+                document.body.classList.remove('boot-loading');
+            };
+            loadingScreen.addEventListener('transitionend', onFadeOut);
+            loadingScreen.classList.add('fade-out');
+        };
+
+        if (serverReady && fillEl) {
+            const onProgressComplete = event => {
+                if (event.target !== fillEl || event.propertyName !== 'width') return;
+                fillEl.removeEventListener('transitionend', onProgressComplete);
+                revealMenu();
+            };
+            fillEl.addEventListener('transitionend', onProgressComplete);
+            renderProgress(100);
         } else {
-            document.body.classList.remove('boot-loading');
+            if (serverReady) renderProgress(100);
+            revealMenu();
         }
     }
 
     function showFailure() {
         if (finished) return;
-        if (messageEl) messageEl.textContent = 'Не вдалося підключитися до сервера.';
         if (retryButton) retryButton.hidden = false;
         if (continueButton) continueButton.hidden = false;
     }
 
     function checkServer(attempt) {
         if (finished) return;
-        if (messageEl) messageEl.textContent = 'Підключення до сервера...';
         if (retryButton) retryButton.hidden = true;
         if (continueButton) continueButton.hidden = true;
 
